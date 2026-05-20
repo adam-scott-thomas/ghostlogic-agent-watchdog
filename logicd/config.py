@@ -17,6 +17,7 @@ API-key resolution (audit F-WD-003, 2026-05-01):
 from __future__ import annotations
 import logging
 import tomllib
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,6 +35,16 @@ class InsecureApiUrlError(ValueError):
     Audit ref: F-WD-019 (2026-05-19). A non-HTTPS endpoint sends the bearer
     token and every event payload in cleartext. We refuse to start rather
     than let production silently regress to http://."""
+
+
+class InvalidEndpointIdError(ValueError):
+    """endpoint_id is set but is not a UUID.
+
+    Audit ref: F-WD-020 (2026-05-20). A hostname-as-endpoint_id (e.g.
+    "HP_ENVY") means the enroll writer didn't persist the server-issued
+    identity, so batches correlate by the collidable hostname instead of
+    the canonical endpoint UUID. Unlike F-WD-019 there is NO override flag —
+    a non-UUID endpoint_id is always a bug, never a dev convenience."""
 
 
 def _keyring_username(endpoint_id: str) -> str:
@@ -208,6 +219,20 @@ class Config:
             exclude_paths=tuple(priv.get("exclude_paths", ())),
         )
         endpoint_id = str(api.get("endpoint_id", ""))
+
+        # F-WD-020 (2026-05-20): if endpoint_id is set it MUST be a UUID. An
+        # empty value is allowed (legacy hostname-only-on-the-wire mode); a
+        # non-empty non-UUID means the enroll writer persisted a hostname
+        # instead of the server-issued identity. No override flag — always a bug.
+        if endpoint_id:
+            try:
+                uuid.UUID(endpoint_id)
+            except (ValueError, AttributeError, TypeError):
+                raise InvalidEndpointIdError(
+                    f"F-WD-020: endpoint_id must be a server-issued UUID (got "
+                    f"{endpoint_id!r}). A hostname here means enrollment didn't "
+                    "persist the server identity. Re-enroll to fix."
+                )
 
         # F-WD-019 (2026-05-19): refuse non-HTTPS endpoints unless the
         # operator explicitly opts in for dev/staging. Checked before key

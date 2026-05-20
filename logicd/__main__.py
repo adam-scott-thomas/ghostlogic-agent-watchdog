@@ -55,7 +55,7 @@ def main() -> int:
                           help="Override the API base URL (default: https://api.ghostlogic.tech)")
     enroll_p.add_argument("--data-dir", help="Override the default data directory")
     enroll_p.add_argument("--endpoint-name", help="Override the endpoint name")
-    enroll_p.add_argument("--endpoint-id", help="Override the endpoint id")
+    # No --endpoint-id (F-WD-020): server-issued UUID is authoritative.
     enroll_p.add_argument("--agent-id", default="logicd",
                           help="Agent identifier (default: logicd)")
     enroll_p.add_argument("--no-os-user", action="store_true",
@@ -111,8 +111,6 @@ def main() -> int:
             forwarded += ["--data-dir", args.data_dir]
         if args.endpoint_name:
             forwarded += ["--endpoint-name", args.endpoint_name]
-        if args.endpoint_id:
-            forwarded += ["--endpoint-id", args.endpoint_id]
         if args.no_os_user:
             forwarded += ["--no-os-user"]
         return run_enroll(forwarded + unknown)
