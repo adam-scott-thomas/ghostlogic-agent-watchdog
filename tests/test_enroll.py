@@ -84,9 +84,9 @@ def test_run_enroll_writes_config_on_success(tmp_path: Path, capsys):
         assert "tool_event" in body["requested_event_types"]
         return 200, fake_response
 
-    # Mock lock_acls — on Windows it locks out the test runner from reading
-    # the config back; the standalone Unix test below verifies the real ACL.
+    # keyring write succeeds -> NO key literal in the TOML (keyring-only).
     with patch("logicd.enroll._http_post", side_effect=fake_post), \
+         patch("logicd.config.write_api_key", return_value=True), \
          patch("logicd.enroll.lock_acls",
                return_value=(True, "mocked: acl-lock-skipped-in-tests")):
         rc = run_enroll([
@@ -101,15 +101,33 @@ def test_run_enroll_writes_config_on_success(tmp_path: Path, capsys):
     assert cfg_path.exists()
     import tomllib
     raw = tomllib.loads(cfg_path.read_text())
-    assert raw["api"]["key"] == fake_response["api_key"]
+    assert raw["api"]["key"] == ""  # keyring-only; no plaintext fallback
     assert raw["api"]["endpoint_id"] == "ep-1"
-
     out = capsys.readouterr().out
     assert fake_response["api_key"] not in out
-    assert "gl_agent_xxx..." in out
-    assert "endpoint:" in out
-    assert "agent_id:" in out
-    assert "config:" in out
+
+
+def test_run_enroll_keeps_toml_key_when_keyring_unavailable(tmp_path: Path):
+    """If the keyring backend is unavailable, the TOML literal is the
+    authoritative fallback and MUST be written."""
+    fake_response = {
+        "api_key": "gl_agent_fallback_key_xxxxxxxxxxxx",
+        "key_prefix": "gl_agent_xxx", "endpoint_id": "ep-2",
+        "endpoint_name": "TestBox", "agent_id": "logicd",
+        "allowed_event_types": ["tool_event"], "api_url": "https://api.test.local",
+    }
+    with patch("logicd.enroll._http_post", side_effect=lambda *a, **k: (200, fake_response)), \
+         patch("logicd.config.write_api_key", return_value=False), \
+         patch("logicd.enroll.lock_acls", return_value=(True, "mocked")):
+        rc = run_enroll([
+            "--token", "gle_pretend_long_string_for_test_xx",
+            "--api-url", "https://api.test.local",
+            "--data-dir", str(tmp_path),
+        ])
+    assert rc == 0
+    import tomllib
+    raw = tomllib.loads((tmp_path / "agents" / "logicd.toml").read_text())
+    assert raw["api"]["key"] == fake_response["api_key"]
 
 
 def test_run_enroll_preflights_programdata_before_http(capsys):

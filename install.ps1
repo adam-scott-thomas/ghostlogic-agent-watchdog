@@ -436,12 +436,18 @@ if (-not (Test-Uuid $cfg.api.endpoint_id)) {
 }
 Write-Log "Config valid: https url + UUID endpoint_id $($cfg.api.endpoint_id)."
 
-# Key must live in the keyring only - migrate the TOML literal out.
+# Key must live in the keyring only. Since enroll now writes NO key literal
+# when the keyring write succeeds, this is normally a no-op. The migrate path
+# only runs on keyring-unavailable hosts (key present in TOML).
 $keyInToml = $false
 if ($cfg.api.PSObject.Properties.Name -contains 'key' -and -not [string]::IsNullOrEmpty($cfg.api.key)) { $keyInToml = $true }
 if ($keyInToml) {
+    $prevEAP2 = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     & $PythonExe -m logicd migrate-key --config $script:ConfigPath --commit *>> $script:InstallLog
-    if ($LASTEXITCODE -ne 0) { Invoke-Rollback "keyring migrate failed"; Exit-Named "KEYRING_MIGRATE_FAILED" "migrate-key failed" }
+    $migExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEAP2
+    if ($migExit -ne 0) { Invoke-Rollback "keyring migrate failed"; Exit-Named "KEYRING_MIGRATE_FAILED" "migrate-key failed" }
     $cfg = Read-ConfigJson $script:ConfigPath
     if ($cfg.api.PSObject.Properties.Name -contains 'key' -and -not [string]::IsNullOrEmpty($cfg.api.key)) {
         Invoke-Rollback "key still in TOML after migrate"
