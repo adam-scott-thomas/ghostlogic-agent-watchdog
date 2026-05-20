@@ -442,11 +442,19 @@ Write-Log "Config valid: https url + UUID endpoint_id $($cfg.api.endpoint_id)."
 $keyInToml = $false
 if ($cfg.api.PSObject.Properties.Name -contains 'key' -and -not [string]::IsNullOrEmpty($cfg.api.key)) { $keyInToml = $true }
 if ($keyInToml) {
+    Write-Log "Leftover TOML key literal found; migrating to keyring (unlock/relock)."
+    # The enrolled config is ACL-locked read-only (even for Administrators), so
+    # migrate-key can't rewrite it. Briefly grant Administrators full control,
+    # migrate, then re-apply the lock. Handles pre-fix installs that embedded a
+    # key literal before enroll switched to keyring-only.
+    icacls $script:ConfigPath /grant "*S-1-5-32-544:(F)" *>> $script:InstallLog 2>&1 | Out-Null
     $prevEAP2 = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     & $PythonExe -m logicd migrate-key --config $script:ConfigPath --commit *>> $script:InstallLog
     $migExit = $LASTEXITCODE
     $ErrorActionPreference = $prevEAP2
+    # Re-lock regardless of outcome.
+    & $PythonExe -c "from pathlib import Path; from logicd.installer import lock_acls; lock_acls(Path(r'$($script:ConfigPath)'))" *>> $script:InstallLog 2>&1 | Out-Null
     if ($migExit -ne 0) { Invoke-Rollback "keyring migrate failed"; Exit-Named "KEYRING_MIGRATE_FAILED" "migrate-key failed" }
     $cfg = Read-ConfigJson $script:ConfigPath
     if ($cfg.api.PSObject.Properties.Name -contains 'key' -and -not [string]::IsNullOrEmpty($cfg.api.key)) {
