@@ -82,8 +82,13 @@ def _write_enrolled_config(*, data_dir: Path, agent_name: str, api_url: str,
         window_days = 7
 
         [privacy]
-        # Conservative defaults. Set include_payload=true to ship full
-        # transcript bodies (still redacted by the patterns below).
+        # DISCLOSURE (F-WD-013): Private mode: transcript content is NOT
+        # transmitted. File paths, session IDs, hostname, OS username,
+        # per-line SHA-256 fingerprints, event subtype, and tool names ARE
+        # transmitted. include_payload=false keeps line *content* local; it
+        # does not mean nothing leaves the machine.
+        # Set include_payload=true to ship full transcript bodies (still
+        # scanned by the redaction patterns).
         include_payload = false
         include_default_redactions = true
         # exclude_paths = ["**/secret-project/**"]

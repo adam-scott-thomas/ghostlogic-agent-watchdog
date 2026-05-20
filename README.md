@@ -21,6 +21,16 @@ Repository: `ghostlogic-agent-watchdog`. Plugin manifest name: `ghostlogic-agent
   - Dead-lettered batches replay on startup with the original `batch_id` preserved.
   - Every event carries `line_number`, `byte_offset`, `byte_end`, `sha256`, source adapter, and `captured_at_ns` for pinpointable forensic mapping.
 
+## Privacy — what is transmitted
+
+> **Private mode: transcript content is NOT transmitted. File paths, session IDs, hostname, OS username, per-line SHA-256 fingerprints, event subtype, and tool names ARE transmitted.**
+
+`include_payload = false` (the default, "private" mode) keeps the *content* of each transcript line on your machine. It does **not** mean nothing leaves the machine: the identity and topology fields above ship unconditionally so the server can prove an event existed without seeing its content. The transport is HTTPS-only — the daemon refuses to start against a non-`https://` endpoint unless `allow_insecure_url = true` is set for local dev/staging (F-WD-019).
+
+Set `include_payload = true` to ship full transcript bodies (still scanned by the redaction patterns in `[privacy]`).
+
+*(Event subtype and tool-name extraction land in P2a; named here so the disclosure does not lag the code.)*
+
 ## Windows Self-Serve Install
 
 Run PowerShell as Administrator:

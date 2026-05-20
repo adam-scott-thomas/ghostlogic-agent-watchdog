@@ -112,6 +112,16 @@ class WatchEntry:
 class PrivacyConfig:
     """Controls what leaves the machine.
 
+    DISCLOSURE (F-WD-013, 2026-05-19) — read this verbatim:
+      Private mode: transcript content is NOT transmitted. File paths,
+      session IDs, hostname, OS username, per-line SHA-256 fingerprints,
+      event subtype, and tool names ARE transmitted.
+    "Private" (include_payload=False) means the *content* of each line
+      stays local. It does NOT mean nothing leaves the machine — the
+      identity/topology fields above ship unconditionally so the server can
+      prove an event existed. (subtype + tool_name extraction lands in P2a;
+      named here so the disclosure does not lag the code.)
+
     include_payload=False (default): adapters strip the parsed JSON payload
       from every event before shipping. Server still receives event_id,
       sha256, byte offsets, line number, source, session id, hostname,
