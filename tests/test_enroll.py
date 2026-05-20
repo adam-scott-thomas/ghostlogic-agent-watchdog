@@ -37,7 +37,30 @@ def test_run_enroll_rejects_malformed_token(capsys):
     ])
     assert rc == 2
     err = capsys.readouterr().err
-    assert "gl_enroll_" in err
+    assert "gle_" in err
+
+
+def test_run_enroll_accepts_gle_token(tmp_path: Path):
+    """The server issues gle_ tokens; enroll must not reject them at the
+    prefix check (regression: it required gl_enroll_ and rejected gle_,
+    which broke the 2026-05-20 cutover)."""
+    fake_response = {
+        "api_key": "gl_agent_xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "key_prefix": "gl_agent_xxx",
+        "endpoint_id": "ca32dd10-d8de-4624-8e19-115027310dba",
+        "endpoint_name": "TestBox", "agent_id": "logicd",
+        "allowed_event_types": ["tool_event", "heartbeat"],
+        "api_url": "https://api.test.local",
+    }
+    with patch("logicd.enroll._http_post", side_effect=lambda *a, **k: (200, fake_response)), \
+         patch("logicd.enroll.lock_acls", return_value=(True, "mocked")):
+        rc = run_enroll([
+            "--token", "gle_RzxLOLL-zjJqDQPXC6NBQk0loVS11WMZnpV3zHMBvPM",
+            "--api-url", "https://api.test.local",
+            "--data-dir", str(tmp_path),
+            "--endpoint-name", "TestBox",
+        ])
+    assert rc == 0
 
 
 def test_run_enroll_writes_config_on_success(tmp_path: Path, capsys):
