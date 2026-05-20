@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from logicd.enroll import _write_enrolled_config, run_enroll
+from logicd.enroll import EnrollmentLocalPreflightError, _write_enrolled_config, run_enroll
 
 
 def test_write_enrolled_config_creates_v1_layout(tmp_path: Path):
@@ -42,7 +42,7 @@ def test_run_enroll_rejects_malformed_token(capsys):
 
 def test_run_enroll_writes_config_on_success(tmp_path: Path, capsys):
     fake_response = {
-        "plaintext_key": "gl_agent_xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "api_key": "gl_agent_xxxxxxxxxxxxxxxxxxxxxxxxxxx",
         "key_id": "kid-1",
         "key_prefix": "gl_agent_xxx",
         "endpoint_id": "ep-1",
@@ -53,11 +53,13 @@ def test_run_enroll_writes_config_on_success(tmp_path: Path, capsys):
     }
 
     def fake_post(url, body, **kwargs):
-        assert url.endswith("/api/v1/agents/enroll")
-        assert body["token"].startswith("gl_enroll_")
+        assert url.endswith("/api/v1/enroll")
+        assert body["enrollment_token"].startswith("gl_enroll_")
+        assert body["endpoint_id"] == "TestBox"
+        assert body["endpoint_name"] == "TestBox"
         assert body["agent_id"] == "logicd"
         assert "tool_event" in body["requested_event_types"]
-        return 201, fake_response
+        return 200, fake_response
 
     # Mock lock_acls — on Windows it locks out the test runner from reading
     # the config back; the standalone Unix test below verifies the real ACL.
@@ -76,15 +78,89 @@ def test_run_enroll_writes_config_on_success(tmp_path: Path, capsys):
     assert cfg_path.exists()
     import tomllib
     raw = tomllib.loads(cfg_path.read_text())
-    assert raw["api"]["key"] == fake_response["plaintext_key"]
+    assert raw["api"]["key"] == fake_response["api_key"]
     assert raw["api"]["endpoint_id"] == "ep-1"
 
-    # Plaintext key is shown ONCE in stdout (the enrollment receipt). It's
-    # also in the config file (locally, ACL-locked). Acceptable per spec.
     out = capsys.readouterr().out
-    assert fake_response["plaintext_key"] in out
+    assert fake_response["api_key"] not in out
+    assert "gl_agent_xxx..." in out
     assert "endpoint:" in out
     assert "agent_id:" in out
+    assert "config:" in out
+
+
+def test_run_enroll_preflights_programdata_before_http(capsys):
+    calls = []
+
+    def fake_post(url, body, **kwargs):
+        calls.append((url, body))
+        return 200, {}
+
+    with patch("logicd.enroll.sys.platform", "win32"), \
+         patch("logicd.enroll.default_data_dir", return_value=Path(r"C:\ProgramData\GhostLogic")), \
+         patch("logicd.enroll.is_windows_admin", return_value=True), \
+         patch("logicd.enroll._preflight_config_write",
+               side_effect=EnrollmentLocalPreflightError("access denied")), \
+         patch("logicd.enroll._http_post", side_effect=fake_post):
+        rc = run_enroll([
+            "--token", "gl_enroll_pretend_long_string_for_test",
+            "--api-url", "https://api.test.local",
+            "--endpoint-name", "TestBox",
+        ])
+
+    assert rc == 5
+    assert calls == []
+    assert "Administrator PowerShell is required to enroll this machine" in capsys.readouterr().err
+
+
+def test_run_enroll_non_admin_programdata_fails_before_preflight_or_http(capsys):
+    calls = []
+
+    with patch("logicd.enroll.sys.platform", "win32"), \
+         patch("logicd.enroll.default_data_dir", return_value=Path(r"C:\ProgramData\GhostLogic")), \
+         patch("logicd.enroll.is_windows_admin", return_value=False), \
+         patch("logicd.enroll._preflight_config_write", side_effect=AssertionError("preflight")), \
+         patch("logicd.enroll._http_post", side_effect=AssertionError("http")):
+        rc = run_enroll([
+            "--token", "gl_enroll_pretend_long_string_for_test",
+            "--api-url", "https://api.test.local",
+            "--endpoint-name", "TestBox",
+        ])
+
+    assert rc == 5
+    assert calls == []
+    assert "Administrator PowerShell is required to enroll this machine" in capsys.readouterr().err
+
+
+def test_run_enroll_forwards_explicit_endpoint_id(tmp_path: Path):
+    fake_response = {
+        "api_key": "gl_agent_xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "key_prefix": "gl_agent_xxx",
+        "endpoint_name": "TestBox",
+        "agent_id": "logicd",
+        "allowed_event_types": ["tool_event", "heartbeat"],
+        "api_url": "https://api.test.local",
+    }
+    seen = {}
+
+    def fake_post(url, body, **kwargs):
+        seen.update(body)
+        return 200, fake_response
+
+    with patch("logicd.enroll._http_post", side_effect=fake_post), \
+         patch("logicd.enroll.lock_acls",
+               return_value=(True, "mocked: acl-lock-skipped-in-tests")):
+        rc = run_enroll([
+            "--token", "gl_enroll_pretend_long_string_for_test",
+            "--api-url", "https://api.test.local",
+            "--data-dir", str(tmp_path),
+            "--endpoint-name", "TestBox",
+            "--endpoint-id", "endpoint-custom",
+        ])
+
+    assert rc == 0
+    assert seen["endpoint_id"] == "endpoint-custom"
+    assert (tmp_path / "agents" / "logicd.toml").read_text().count("endpoint-custom") == 1
 
 
 def test_run_enroll_returns_3_on_server_error(tmp_path: Path, capsys):

@@ -33,8 +33,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="logicd")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    install_p = sub.add_parser("install", help="Interactive cross-platform installer")
+    install_p = sub.add_parser(
+        "install",
+        help="Install persistent runtime using the existing enrolled config",
+    )
     install_p.add_argument("--data-dir", help="Override the default platform data directory")
+    install_p.add_argument(
+        "--legacy-api-key",
+        action="store_true",
+        help="Legacy/manual mode: prompt for gl_agent_* and write config directly",
+    )
 
     enroll_p = sub.add_parser(
         "enroll",
@@ -46,6 +54,7 @@ def main() -> int:
                           help="Override the API base URL (default: https://api.ghostlogic.tech)")
     enroll_p.add_argument("--data-dir", help="Override the default data directory")
     enroll_p.add_argument("--endpoint-name", help="Override the endpoint name")
+    enroll_p.add_argument("--endpoint-id", help="Override the endpoint id")
     enroll_p.add_argument("--agent-id", default="logicd",
                           help="Agent identifier (default: logicd)")
     enroll_p.add_argument("--no-os-user", action="store_true",
@@ -83,6 +92,8 @@ def main() -> int:
         extra = []
         if args.data_dir:
             extra = ["--data-dir", args.data_dir]
+        if args.legacy_api_key:
+            extra += ["--legacy-api-key"]
         return run_installer(extra + unknown)
     if args.cmd == "enroll":
         # Re-construct argv for run_enroll (it parses its own args).
@@ -93,6 +104,8 @@ def main() -> int:
             forwarded += ["--data-dir", args.data_dir]
         if args.endpoint_name:
             forwarded += ["--endpoint-name", args.endpoint_name]
+        if args.endpoint_id:
+            forwarded += ["--endpoint-id", args.endpoint_id]
         if args.no_os_user:
             forwarded += ["--no-os-user"]
         return run_enroll(forwarded + unknown)
@@ -215,5 +228,3 @@ def _run(config_path: Path) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-

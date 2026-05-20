@@ -6,12 +6,12 @@ GhostLogic Agent Watchdog is the product surface for the `logicd` collection dae
 
 Repository: `ghostlogic-agent-watchdog`. Plugin manifest name: `ghostlogic-agent-watchdog`. The daemon command remains `logicd`.
 
-## Scope (v0.1.0)
+## Scope
 
 - **Sources:** Claude Code (`~/.claude/projects/**/*.jsonl`), Codex CLI (`~/.codex/sessions/**/*.jsonl`, `~/.codex/history.jsonl`).
 - **Capture model:** tick-based. 10-minute ticks. Every event carries its `tick_index`; the server-side aggregator applies a 7-day rolling window as retention policy. The client does not enforce retention.
 - **Transport:** `POST https://api.ghostlogic.tech/api/v1/ingest` with `Authorization: Bearer <key>`.
-- **Runtime:** foreground Python process or a platform-native service (systemd / launchd / NSSM, registered manually via copy-paste instructions printed by the installer; automatic service registration is TODO for v0.2.0). Read-only on source files. ACL-locked config.
+- **Runtime:** foreground Python process or a persistent platform launcher. On Windows, `logicd install` registers an ONSTART scheduled task named `logicd` that runs as SYSTEM. macOS/Linux still print platform service instructions. Read-only on source files. ACL-locked config.
 - **Platforms:** Windows, macOS, Linux (all three).
 - **Forensic posture:**
   - SHA-256 on every source line.
@@ -21,26 +21,37 @@ Repository: `ghostlogic-agent-watchdog`. Plugin manifest name: `ghostlogic-agent
   - Dead-lettered batches replay on startup with the original `batch_id` preserved.
   - Every event carries `line_number`, `byte_offset`, `byte_end`, `sha256`, source adapter, and `captured_at_ns` for pinpointable forensic mapping.
 
-## Install
+## Windows Self-Serve Install
 
-```bash
-python -m logicd install
+Run PowerShell as Administrator:
+
+```powershell
+python -m pip install --upgrade ghostlogic-agent-watchdog
+logicd enroll --token gl_enroll_xxx --endpoint-name $env:COMPUTERNAME --agent-id logicd
+logicd install
 ```
 
-The installer prompts for your API key, writes a platform-native config, applies ACLs, and prints ready-to-paste service-registration instructions for your OS. The command stays `logicd`; the installed product is GhostLogic Agent Watchdog.
+`logicd enroll` redeems the one-time `gl_enroll_...` token with `https://api.ghostlogic.tech/api/v1/enroll`, writes the scoped `gl_agent_*` key locally, and does not print the full key. `logicd install` uses the enrolled config and does not prompt for a raw API key.
 
 ### Default locations
 
 | Platform | Config + state directory | ACL method | Service instructions |
 |---|---|---|---|
-| Windows | `%PROGRAMDATA%\Logicd\` | `icacls` - SYSTEM + Administrators | NSSM or Task Scheduler |
-| macOS | `~/Library/Application Support/Logicd/` | `chmod 600` - owner only | launchd LaunchAgent (per-user) |
-| Linux | `$XDG_CONFIG_HOME/logicd/` or `~/.config/logicd/` | `chmod 600` - owner only | systemd --user unit (or system unit for root install) |
+| Windows | `%PROGRAMDATA%\GhostLogic\` | `icacls` - SYSTEM + Administrators | Scheduled Task `logicd` |
+| macOS | `~/Library/Application Support/GhostLogic/` | `chmod 600` - owner only | launchd LaunchAgent (per-user) |
+| Linux | `$XDG_CONFIG_HOME/ghostlogic/` or `~/.config/ghostlogic/` | `chmod 600` - owner only | systemd --user unit (or system unit for root install) |
 
 Override the default with `--data-dir`:
 
 ```bash
-python -m logicd install --data-dir /opt/logicd
+logicd enroll --token gl_enroll_xxx --data-dir /opt/ghostlogic
+logicd install --data-dir /opt/ghostlogic
+```
+
+Legacy/manual mode is still available for operators who already have a scoped `gl_agent_*` key:
+
+```bash
+logicd install --legacy-api-key
 ```
 
 ## Run (foreground)
@@ -62,4 +73,3 @@ Paths work the same on all three OSes; use your platform's path form.
 ## License
 
 Apache-2.0
-

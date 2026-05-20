@@ -140,6 +140,16 @@ def lock_acls(path: Path) -> tuple[bool, str]:
         return False, f"chmod failed: {e}"
 
 
+def is_windows_admin() -> bool:
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
 # ---------- service registration instructions (platform-native) -----------
 
 def windows_service_instructions(python_exe: str, cfg_path: Path) -> str:
@@ -164,6 +174,33 @@ def windows_service_instructions(python_exe: str, cfg_path: Path) -> str:
         To run in foreground (testing):
           "{python_exe}" -m logicd run --config "{cfg_path}"
     """).strip()
+
+
+def install_windows_task(python_exe: str, cfg_path: Path) -> tuple[bool, str]:
+    task_name = AGENT_NAME
+    command = f'"{python_exe}" -m logicd run --config "{cfg_path}"'
+    create = [
+        "schtasks", "/create",
+        "/tn", task_name,
+        "/sc", "ONSTART",
+        "/ru", "SYSTEM",
+        "/rl", "HIGHEST",
+        "/f",
+        "/tr", command,
+    ]
+    created = subprocess.run(create, check=False, capture_output=True, text=True)
+    if created.returncode != 0:
+        return False, created.stderr.strip() or created.stdout.strip()
+
+    started = subprocess.run(
+        ["schtasks", "/run", "/tn", task_name],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if started.returncode != 0:
+        return False, started.stderr.strip() or started.stdout.strip()
+    return True, task_name
 
 
 def macos_service_instructions(python_exe: str, cfg_path: Path) -> str:
@@ -258,34 +295,61 @@ def service_instructions(python_exe: str, cfg_path: Path) -> str:
 def run_installer(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="logicd install")
     ap.add_argument("--data-dir", help="Override the default data directory for config + state.")
+    ap.add_argument(
+        "--legacy-api-key",
+        action="store_true",
+        help="Legacy/manual mode: prompt for gl_agent_* and write config directly.",
+    )
     args = ap.parse_args(argv)
 
     plat = platform_name()
     data_dir = Path(args.data_dir).expanduser() if args.data_dir else default_data_dir()
+    cfg_path, _state_dir, _audit_path = agent_paths(data_dir, AGENT_NAME)
 
     print(f"GhostLogic Agent Watchdog installer  ({plat})")
     print("-" * 32)
-    print(f"This installer will write a config at:  {data_dir / 'config.toml'}")
-    print("...and restrict it to owner-only access via platform-native ACLs.")
     print("The internal daemon/module name remains `logicd` for runtime stability.")
-    print("It will NOT auto-register a service. It prints platform-appropriate")
-    print("service instructions you can paste. (Auto-service TODO v0.2.0.)")
+    print(f"config: {cfg_path}")
     print()
 
-    api_key = prompt("API key for api.ghostlogic.tech (gl_agent_...)", default=None)
-    if not api_key.startswith("gl_agent_"):
-        print("ERROR: key doesn't look like a gl_agent_ token.", file=sys.stderr)
+    if args.legacy_api_key:
+        print("Legacy/manual mode. Prefer `logicd enroll --token gl_enroll_...`.")
+        api_key = prompt("API key for api.ghostlogic.tech (gl_agent_...)", default=None)
+        if not api_key.startswith("gl_agent_"):
+            print("ERROR: key doesn't look like a gl_agent_ token.", file=sys.stderr)
+            return 2
+
+        cfg_path = write_config(data_dir=data_dir, api_key=api_key)
+        ok, acl_desc = lock_acls(cfg_path)
+        print()
+        print(f"config written:  {cfg_path}")
+        print(f"acl lock:        {acl_desc}" + ("" if ok else "  (WARNING: not locked)"))
+    elif not cfg_path.exists():
+        print(
+            "ERROR: enrolled config not found. Run `logicd enroll --token "
+            "gl_enroll_... --endpoint-name <name> --agent-id logicd` first.",
+            file=sys.stderr,
+        )
         return 2
 
-    cfg_path = write_config(data_dir=data_dir, api_key=api_key)
-    ok, acl_desc = lock_acls(cfg_path)
-
     python_exe = sys.executable
-    print()
-    print(f"config written:  {cfg_path}")
-    print(f"acl lock:        {acl_desc}" + ("" if ok else "  (WARNING: not locked)"))
-    print()
-    print(service_instructions(python_exe, cfg_path))
+
+    if plat == "windows":
+        if not is_windows_admin():
+            print(
+                "ERROR: Administrator PowerShell is required to install the "
+                "GhostLogic Agent Watchdog startup task.",
+                file=sys.stderr,
+            )
+            return 5
+        ok, detail = install_windows_task(python_exe, cfg_path)
+        if not ok:
+            print(f"ERROR: persistent task install failed: {detail}", file=sys.stderr)
+            return 6
+        print(f"persistent task installed: {detail}")
+        print("startup: ONSTART as SYSTEM")
+        print("status: start requested")
+    else:
+        print(service_instructions(python_exe, cfg_path))
     print()
     return 0
-

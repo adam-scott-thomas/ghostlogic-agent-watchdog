@@ -8,10 +8,11 @@ API-key resolution (audit F-WD-003, 2026-05-01):
     2. Plain `api.key` literal in the TOML file (legacy / fallback).
     3. KeyError if neither exists.
 
-  The `enroll` and `install` commands write to BOTH locations so that
-  freshly-enrolled agents work whether the keyring is reachable or not;
-  steady-state operation prefers the keyring. To migrate an existing
-  agent off plaintext TOML, run `python -m logicd migrate-key`.
+  The `enroll` command writes to BOTH locations so freshly-enrolled agents
+  work whether the keyring is reachable or not; steady-state operation
+  prefers the keyring. Legacy `logicd install --legacy-api-key` also writes
+  both locations. To migrate an existing agent off plaintext TOML, run
+  `python -m logicd migrate-key`.
 """
 from __future__ import annotations
 import logging

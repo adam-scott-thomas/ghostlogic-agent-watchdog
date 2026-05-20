@@ -7,7 +7,7 @@
 #   pip install ghostseal      # audit receipt sealing
 #   pip install ghostrouter    # LLM router with fallback
 
-__version__ = "0.1.0"
+__version__ = "0.3.5"
 CAPTURE_VERSION = __version__
 CAPTURED_BY = "logicd"
 EVENT_SCHEMA_VERSION = "1.0"

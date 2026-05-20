@@ -4,22 +4,21 @@ The operator gets an enrollment token from the dashboard
 (blackbox.ghostlogic.tech), pastes it into the daemon, and the daemon:
 
   1. POSTs hostname/platform/os_user + agent_id + requested_event_types
-     to /api/v1/agents/enroll on the API server (default
-     api.ghostlogic.tech).
+     to /api/v1/enroll on the API server (default api.ghostlogic.tech).
   2. Receives a one-time-display scoped `gl_agent_*` key + endpoint_id.
   3. Writes the key into a fresh config.toml under the platform's data
      directory, ACL-locked to owner-only.
   4. Prints the key prefix (not the full key) and instructions to start
      the service.
 
-The full plaintext key is printed exactly once on the first successful
-enroll. After this, it lives only in the ACL-locked config and on the
-server (hashed). To rotate, mint a new token and re-enroll."""
+The scoped key is not printed to stdout. It is written to the local config
+and OS keyring when available. To rotate, mint a new token and re-enroll."""
 from __future__ import annotations
 
 import argparse
 import getpass
 import json
+import os
 import socket
 import sys
 import urllib.error
@@ -29,11 +28,15 @@ from textwrap import dedent
 
 from .installer import (
     AGENT_NAME, agent_paths, default_data_dir, lock_acls,
-    platform_name, service_instructions,
+    is_windows_admin, platform_name, service_instructions,
 )
 
 
 DEFAULT_API_URL = "https://api.ghostlogic.tech"
+
+
+class EnrollmentLocalPreflightError(Exception):
+    pass
 
 
 def _http_post(url: str, body: dict, *, timeout: float = 30.0) -> tuple[int, dict | str]:
@@ -41,7 +44,7 @@ def _http_post(url: str, body: dict, *, timeout: float = 30.0) -> tuple[int, dic
     req = urllib.request.Request(
         url, data=data, method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json",
-                 "User-Agent": "logicd-enroll/0.1.0"},
+                 "User-Agent": "logicd-enroll/0.3.5"},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -98,8 +101,52 @@ def _write_enrolled_config(*, data_dir: Path, agent_name: str, api_url: str,
           "~/.codex/history.jsonl",
         ]
     """).strip() + "\n"
-    cfg_path.write_text(content, encoding="utf-8")
+    tmp_path = cfg_path.with_name(f".{cfg_path.name}.tmp")
+    tmp_path.write_text(content, encoding="utf-8")
+    os.replace(tmp_path, cfg_path)
     return cfg_path
+
+
+def _preflight_config_write(data_dir: Path, agent_name: str) -> Path:
+    cfg_path, state_dir, audit_path = agent_paths(data_dir, agent_name)
+    for d in (cfg_path.parent, state_dir, audit_path.parent):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except PermissionError as exc:
+            raise EnrollmentLocalPreflightError(str(exc)) from exc
+
+    probe = cfg_path.with_name(f".{cfg_path.name}.preflight")
+    try:
+        probe.write_text("preflight", encoding="utf-8")
+        probe.unlink()
+    except PermissionError as exc:
+        raise EnrollmentLocalPreflightError(str(exc)) from exc
+    except OSError as exc:
+        raise EnrollmentLocalPreflightError(str(exc)) from exc
+    return cfg_path
+
+
+def _response_api_key(resp: dict) -> str:
+    for key in ("api_key", "agent_key", "plaintext_key", "key"):
+        value = str(resp.get(key, "") or "")
+        if value.startswith("gl_agent_"):
+            return value
+    raise KeyError("enrollment response did not include a scoped gl_agent_* key")
+
+
+def _key_prefix(api_key: str, resp: dict) -> str:
+    value = str(resp.get("key_prefix", "") or "")
+    if value:
+        return value
+    return api_key[:16]
+
+
+def _windows_default_data_dir(data_dir: Path) -> bool:
+    default_dir = default_data_dir()
+    try:
+        return data_dir.resolve() == default_dir.resolve()
+    except OSError:
+        return str(data_dir).casefold() == str(default_dir).casefold()
 
 
 def run_enroll(argv: list[str] | None = None) -> int:
@@ -111,6 +158,9 @@ def run_enroll(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-dir", help="Override the default data directory")
     ap.add_argument("--endpoint-name",
                     help="Override the endpoint name (default: this machine's hostname)")
+    ap.add_argument("--endpoint-id",
+                    help="Override endpoint id sent to the enrollment API "
+                         "(default: endpoint name, then hostname)")
     ap.add_argument("--agent-id", default="logicd",
                     help="Agent identifier (default: logicd)")
     ap.add_argument("--no-os-user", action="store_true",
@@ -124,29 +174,58 @@ def run_enroll(argv: list[str] | None = None) -> int:
     hostname = socket.gethostname()
     plat = platform_name()
     os_user = None if args.no_os_user else getpass.getuser()
+    endpoint_name = args.endpoint_name or hostname
+    endpoint_id = args.endpoint_id or endpoint_name
+
+    data_dir = Path(args.data_dir).expanduser() if args.data_dir else default_data_dir()
+    if plat == "windows" and _windows_default_data_dir(data_dir) and not is_windows_admin():
+        print(
+            "ERROR: Administrator PowerShell is required to enroll this machine.",
+            file=sys.stderr,
+        )
+        return 5
+    try:
+        cfg_path = _preflight_config_write(data_dir, AGENT_NAME)
+    except EnrollmentLocalPreflightError as exc:
+        if plat == "windows" and _windows_default_data_dir(data_dir):
+            print(
+                "ERROR: Administrator PowerShell is required to enroll this machine.",
+                file=sys.stderr,
+            )
+        else:
+            print(f"ERROR: cannot write GhostLogic config before enrollment: {exc}", file=sys.stderr)
+        return 5
 
     body = {
-        "token": args.token,
+        "enrollment_token": args.token,
+        "endpoint_id": endpoint_id,
         "hostname": hostname,
         "platform": plat,
         "os_user": os_user,
         "agent_id": args.agent_id,
-        "endpoint_name": args.endpoint_name or hostname,
+        "endpoint_name": endpoint_name,
         "requested_event_types": ["tool_event", "heartbeat"],
     }
 
-    enroll_url = args.api_url.rstrip("/") + "/api/v1/agents/enroll"
+    enroll_url = args.api_url.rstrip("/") + "/api/v1/enroll"
     print(f"[enroll] POST {enroll_url}")
     status, resp = _http_post(enroll_url, body)
 
-    if status != 201:
+    if status not in (200, 201):
         detail = resp.get("detail") if isinstance(resp, dict) else resp
         print(f"ERROR: enroll failed (HTTP {status}): {detail}", file=sys.stderr)
         return 3
+    if not isinstance(resp, dict):
+        print("ERROR: enroll failed: API returned a non-JSON response", file=sys.stderr)
+        return 3
 
-    plaintext = resp["plaintext_key"]
-    key_prefix = resp["key_prefix"]
-    endpoint_id = resp["endpoint_id"]
+    try:
+        plaintext = _response_api_key(resp)
+    except KeyError as exc:
+        print(f"ERROR: enroll failed: {exc}", file=sys.stderr)
+        return 3
+    key_prefix = _key_prefix(plaintext, resp)
+    endpoint_id = resp.get("endpoint_id") or endpoint_id
     server_api_url = resp.get("api_url") or args.api_url
 
     # Persist to OS keyring first (audit F-WD-003 hardening, 2026-05-01).
@@ -155,7 +234,6 @@ def run_enroll(argv: list[str] | None = None) -> int:
     from .config import write_api_key as _write_keyring
     keyring_ok = _write_keyring(endpoint_id, plaintext)
 
-    data_dir = Path(args.data_dir).expanduser() if args.data_dir else default_data_dir()
     cfg_path = _write_enrolled_config(
         data_dir=data_dir, agent_name=AGENT_NAME, api_url=server_api_url,
         api_key=plaintext, endpoint_id=endpoint_id,
@@ -164,9 +242,9 @@ def run_enroll(argv: list[str] | None = None) -> int:
 
     print()
     print("-- enrollment success --")
-    print(f"  endpoint:  {resp['endpoint_name']}  ({endpoint_id})")
-    print(f"  agent_id:  {resp['agent_id']}")
-    print(f"  key:       {key_prefix}...   (full key shown once below)")
+    print(f"  endpoint:  {resp.get('endpoint_name') or body['endpoint_name']}  ({endpoint_id})")
+    print(f"  agent_id:  {resp.get('agent_id') or args.agent_id}")
+    print(f"  key:       {key_prefix}...   (stored locally; not printed)")
     if keyring_ok:
         print(f"  storage:   OS keyring (service=ghostlogic-agent-watchdog)")
         print(f"             + TOML fallback at {cfg_path}")
@@ -177,12 +255,10 @@ def run_enroll(argv: list[str] | None = None) -> int:
         print(f"  storage:   TOML at {cfg_path}")
         print(f"             (Keyring backend unavailable — the api.key")
         print(f"              literal in the TOML file is authoritative.)")
-    print(f"  types:     {', '.join(resp['allowed_event_types'])}")
+    allowed_event_types = resp.get("allowed_event_types") or body["requested_event_types"]
+    print(f"  types:     {', '.join(allowed_event_types)}")
     print(f"  config:    {cfg_path}")
     print(f"  acl lock:  {acl_desc}" + ("" if ok else "  (WARNING: not locked)"))
-    print()
-    print("Full agent key (DO NOT show again -- rotate by re-enrolling):")
-    print(f"  {plaintext}")
     print()
     print(service_instructions(sys.executable, cfg_path))
     print()
