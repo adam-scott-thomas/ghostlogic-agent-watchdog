@@ -9,7 +9,8 @@ param(
 $ErrorActionPreference = "Stop"
 $TaskName = "logicd"
 $DisplayName = "GhostLogic Agent Watchdog"
-$WheelRelativePath = ".\dist\ghostlogic_agent_watchdog-0.3.0-py3-none-any.whl"
+$WheelDirRelative = ".\dist"
+$WheelPattern = "ghostlogic_agent_watchdog-*.whl"
 $ConfigPath = "C:\ProgramData\GhostLogic\agents\logicd.toml"
 $LogPath = "C:\ProgramData\GhostLogic\logs\install.log"
 $RunnerLogPath = "C:\ProgramData\GhostLogic\logs\logicd-task.log"
@@ -75,14 +76,19 @@ try {
     }
     Write-InstallLog "Using Python $versionOutput at $PythonExe"
 
-    $wheelPath = Join-Path -Path $PSScriptRoot -ChildPath $WheelRelativePath
-    if (-not (Test-Path -LiteralPath $wheelPath)) {
-        Fail-Install "Bundled wheel not found: $wheelPath"
+    $wheelDir = Join-Path -Path $PSScriptRoot -ChildPath $WheelDirRelative
+    # Resolve the newest matching wheel rather than a pinned version, so the
+    # installer keeps working across version bumps (was pinned to a stale
+    # 0.3.0 reference). Newest by LastWriteTime wins.
+    $wheelFile = Get-ChildItem -Path $wheelDir -Filter $WheelPattern -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $wheelFile) {
+        Fail-Install "No wheel matching '$WheelPattern' found in: $wheelDir"
     }
+    $wheelPath = $wheelFile.FullName
 
-    Write-InstallLog "Installing bundled wheel."
-    # Required install command: python -m pip install --force-reinstall .\dist\ghostlogic_agent_watchdog-0.3.0-py3-none-any.whl
-    & $PythonExe -m pip install --force-reinstall $wheelPath *>> $LogPath
+    Write-InstallLog "Installing bundled wheel: $($wheelFile.Name)"
+    & $PythonExe -m pip install --upgrade --force-reinstall $wheelPath *>> $LogPath
     if ($LASTEXITCODE -ne 0) {
         Fail-Install "Wheel install failed. See $LogPath"
     }
