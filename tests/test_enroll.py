@@ -55,7 +55,7 @@ def test_run_enroll_writes_config_on_success(tmp_path: Path, capsys):
     def fake_post(url, body, **kwargs):
         assert url.endswith("/api/v1/enroll")
         assert body["enrollment_token"].startswith("gl_enroll_")
-        assert body["endpoint_id"] == "TestBox"
+        assert "endpoint_id" not in body  # F-WD-020: client never asserts identity
         assert body["endpoint_name"] == "TestBox"
         assert body["agent_id"] == "logicd"
         assert "tool_event" in body["requested_event_types"]
@@ -132,10 +132,14 @@ def test_run_enroll_non_admin_programdata_fails_before_preflight_or_http(capsys)
     assert "Administrator PowerShell is required to enroll this machine" in capsys.readouterr().err
 
 
-def test_run_enroll_forwards_explicit_endpoint_id(tmp_path: Path):
+def test_run_enroll_uses_server_endpoint_id_not_hostname(tmp_path: Path):
+    """F-WD-020: client sends NO endpoint_id; the server-issued UUID is what
+    lands in the TOML, verbatim."""
+    server_uuid = "ca32dd10-d8de-4624-8e19-115027310dba"
     fake_response = {
         "api_key": "gl_agent_xxxxxxxxxxxxxxxxxxxxxxxxxxx",
         "key_prefix": "gl_agent_xxx",
+        "endpoint_id": server_uuid,
         "endpoint_name": "TestBox",
         "agent_id": "logicd",
         "allowed_event_types": ["tool_event", "heartbeat"],
@@ -155,12 +159,31 @@ def test_run_enroll_forwards_explicit_endpoint_id(tmp_path: Path):
             "--api-url", "https://api.test.local",
             "--data-dir", str(tmp_path),
             "--endpoint-name", "TestBox",
-            "--endpoint-id", "endpoint-custom",
         ])
 
     assert rc == 0
-    assert seen["endpoint_id"] == "endpoint-custom"
-    assert (tmp_path / "agents" / "logicd.toml").read_text().count("endpoint-custom") == 1
+    assert "endpoint_id" not in seen  # client asserts no identity
+    import tomllib
+    raw = tomllib.loads((tmp_path / "agents" / "logicd.toml").read_text())
+    assert raw["api"]["endpoint_id"] == server_uuid
+
+
+def test_run_enroll_refuses_when_server_omits_endpoint_id(tmp_path: Path, capsys):
+    """F-WD-020: no hostname fallback — refuse if the server returns none."""
+    fake_response = {
+        "api_key": "gl_agent_xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "key_prefix": "gl_agent_xxx",
+        "endpoint_name": "TestBox", "agent_id": "logicd",
+        "allowed_event_types": ["tool_event"], "api_url": "https://api.test.local",
+    }
+    with patch("logicd.enroll._http_post", side_effect=lambda *a, **k: (200, fake_response)):
+        rc = run_enroll([
+            "--token", "gl_enroll_pretend_long_string_for_test",
+            "--api-url", "https://api.test.local",
+            "--data-dir", str(tmp_path),
+        ])
+    assert rc == 3
+    assert "F-WD-020" in capsys.readouterr().err
 
 
 def test_run_enroll_returns_3_on_server_error(tmp_path: Path, capsys):

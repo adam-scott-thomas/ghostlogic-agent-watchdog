@@ -304,7 +304,8 @@ def test_production_config_without_demo_block_loads_with_demo_mode_false(tmp_pat
     # the OS keyring and falls back to the TOML literal. Otherwise a
     # stale keyring entry from the dev machine (e.g. left over from
     # running `enroll` interactively) can shadow the test fixture.
-    unique_eid = f"test-prod-{_uuid.uuid4()}"
+    # Bare UUID: unique (dodges keyring shadowing) AND valid per F-WD-020.
+    unique_eid = str(_uuid.uuid4())
     cfg_path.write_text(
         f'state_dir = "{posix_root}/state"\n'
         f'audit_log = "{posix_root}/audit.log"\n'
@@ -330,7 +331,8 @@ def test_demo_config_in_separate_directory_does_not_clobber_production(tmp_path)
     prod_cfg = tmp_path / "agents" / "logicd.toml"
     prod_cfg.parent.mkdir(parents=True, exist_ok=True)
     posix_root = str(tmp_path).replace("\\", "/")
-    unique_eid = f"test-coexist-{_uuid.uuid4()}"
+    # Bare UUID: unique (dodges keyring shadowing) AND valid per F-WD-020.
+    unique_eid = str(_uuid.uuid4())
     prod_cfg.write_text(
         f'state_dir = "{posix_root}/state"\n'
         f'audit_log = "{posix_root}/audit.log"\n'

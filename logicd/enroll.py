@@ -163,9 +163,8 @@ def run_enroll(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-dir", help="Override the default data directory")
     ap.add_argument("--endpoint-name",
                     help="Override the endpoint name (default: this machine's hostname)")
-    ap.add_argument("--endpoint-id",
-                    help="Override endpoint id sent to the enrollment API "
-                         "(default: endpoint name, then hostname)")
+    # No --endpoint-id: per F-WD-020 the client never asserts its endpoint
+    # identity; the server-issued UUID (bound to the token) is authoritative.
     ap.add_argument("--agent-id", default="logicd",
                     help="Agent identifier (default: logicd)")
     ap.add_argument("--no-os-user", action="store_true",
@@ -180,7 +179,10 @@ def run_enroll(argv: list[str] | None = None) -> int:
     plat = platform_name()
     os_user = None if args.no_os_user else getpass.getuser()
     endpoint_name = args.endpoint_name or hostname
-    endpoint_id = args.endpoint_id or endpoint_name
+    # F-WD-020 (2026-05-20): the client never asserts its own endpoint
+    # identity. The enrollment token is bound server-side to a UUID; the
+    # daemon accepts whatever endpoint_id the server returns. Sending a
+    # hostname here was how we ended up running with endpoint_id="HP_ENVY".
 
     data_dir = Path(args.data_dir).expanduser() if args.data_dir else default_data_dir()
     if plat == "windows" and _windows_default_data_dir(data_dir) and not is_windows_admin():
@@ -203,7 +205,6 @@ def run_enroll(argv: list[str] | None = None) -> int:
 
     body = {
         "enrollment_token": args.token,
-        "endpoint_id": endpoint_id,
         "hostname": hostname,
         "platform": plat,
         "os_user": os_user,
@@ -230,7 +231,15 @@ def run_enroll(argv: list[str] | None = None) -> int:
         print(f"ERROR: enroll failed: {exc}", file=sys.stderr)
         return 3
     key_prefix = _key_prefix(plaintext, resp)
-    endpoint_id = resp.get("endpoint_id") or endpoint_id
+    # F-WD-020: use the server-issued endpoint_id verbatim. No hostname
+    # fallback — if the server didn't return one, refuse rather than
+    # persist a client-asserted identity.
+    endpoint_id = str(resp.get("endpoint_id") or "")
+    if not endpoint_id:
+        print("ERROR: enroll failed: server response had no endpoint_id "
+              "(F-WD-020: the daemon must persist the server-issued endpoint "
+              "UUID, never a client-asserted hostname).", file=sys.stderr)
+        return 3
     server_api_url = resp.get("api_url") or args.api_url
 
     # Persist to OS keyring first (audit F-WD-003 hardening, 2026-05-01).
