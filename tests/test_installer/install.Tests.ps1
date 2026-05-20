@@ -57,7 +57,7 @@ Describe "install.ps1 destructive (ISOLATED VM ONLY)" -Tag Destructive {
 
     It "test_fresh_install: single \logicd task, https + UUID in TOML" -Skip {
         # Provision: clean VM, valid token in $env:GL_TEST_TOKEN.
-        # Assert: exactly one \logicd task (SYSTEM), TOML api.url https,
+        # Assert: exactly one \logicd task (run-as enrolling user), TOML api.url https,
         #         endpoint_id UUID, no key= line, post-install health pass.
     }
 

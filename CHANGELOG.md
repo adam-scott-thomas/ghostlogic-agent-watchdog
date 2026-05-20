@@ -3,14 +3,16 @@
 ## Unreleased
 
 ### Installer (productized)
-- **Canonical scheduled task is now `\logicd` (SYSTEM).** One name, ever — never
-  `\GitWitness`, `\logicd-watchdog`, or `\ghostlogic-agent`.
+- **Canonical scheduled task is now `\logicd`, run as the enrolling user** (logon
+  trigger). One name, ever — never `\GitWitness`, `\logicd-watchdog`, or
+  `\ghostlogic-agent`. (Run-as-user, not SYSTEM: a SYSTEM task cannot read the
+  user's per-user keyring or `~/.claude` / `~/.codex` sessions — see F-WD-022.)
 - **Dual-launcher detection (fail-closed).** The installer enumerates every
   scheduled task referencing the daemon (across all folders, elevated). If any
   non-canonical launcher exists, or more than one task references the daemon, it
   **refuses** with `DUAL_LAUNCHER_DETECTED`. The dual-launcher state that caused
   the incidents on **2026-05-09** and **2026-05-19** (a hand-rolled `\GitWitness`
-  task running alongside the canonical `\logicd` SYSTEM task) is now actively
+  task running alongside the canonical `\logicd` task) is now actively
   detected and refused. See **F-WD-021**
   (`audits/AUDIT_2026-05-20_F-WD-021_dual_launcher.md`).
 - **Migration:** existing installs with `\GitWitness` or any other task name must

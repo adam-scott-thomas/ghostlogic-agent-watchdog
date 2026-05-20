@@ -11,7 +11,7 @@ Repository: `ghostlogic-agent-watchdog`. Plugin manifest name: `ghostlogic-agent
 - **Sources:** Claude Code (`~/.claude/projects/**/*.jsonl`), Codex CLI (`~/.codex/sessions/**/*.jsonl`, `~/.codex/history.jsonl`).
 - **Capture model:** tick-based. 10-minute ticks. Every event carries its `tick_index`; the server-side aggregator applies a 7-day rolling window as retention policy. The client does not enforce retention.
 - **Transport:** `POST https://api.ghostlogic.tech/api/v1/ingest` with `Authorization: Bearer <key>`.
-- **Runtime:** foreground Python process or a persistent platform launcher. On Windows, `logicd install` registers an ONSTART scheduled task named `logicd` that runs as SYSTEM. macOS/Linux still print platform service instructions. Read-only on source files. ACL-locked config.
+- **Runtime:** foreground Python process or a persistent platform launcher. On Windows, the installer registers a logon-triggered scheduled task named `logicd` that runs **as the enrolling user** (so it can read that user's keyring and `~/.claude` + `~/.codex` sessions — see F-WD-022). macOS/Linux register a per-user launchd LaunchAgent / systemd `--user` unit. Read-only on source files. ACL-locked config.
 - **Platforms:** Windows, macOS, Linux (all three).
 - **Forensic posture:**
   - SHA-256 on every source line.
@@ -57,7 +57,7 @@ logicd-installer install --token gle_xxxxx
 
 What it enforces (no flag combination can produce an unsafe state):
 
-- **Single canonical launcher** — scheduled task `\logicd`, run as SYSTEM. One name, ever.
+- **Single canonical launcher** — scheduled task `\logicd`, run as the enrolling user (logon trigger; F-WD-022). One name, ever.
 - **Dual-launcher detection (fail-closed)** — if any other task references the daemon, or more than one task does, the install **refuses**. Migrate an existing host with a stray task (e.g. a hand-rolled `\GitWitness`) by running once with `--force-remove-existing` (removal is audit-logged). See F-WD-021.
 - **Elevation required** — non-admin exits `NOT_ELEVATED`.
 - **HTTPS + UUID + keyring** — `api.url` must be `https://`; `endpoint_id` must be the server-issued UUID (never the hostname); the key lives only in the OS keyring. Any violation rolls back.

@@ -4,7 +4,8 @@
   GhostLogic Agent Watchdog (logicd) productized installer.
 
 .DESCRIPTION
-  Single canonical launcher (\logicd, SYSTEM). Fail-closed on dual launchers.
+  Single canonical launcher (\logicd, run as the enrolling user). Fail-closed
+  on dual launchers.
   Idempotent. Enforces https + UUID endpoint_id + keyring-only key. Structured
   exit codes. Pre/post-install health checks with rollback. Uninstall preserves
   forensic evidence (keyring + audit.log).
@@ -48,6 +49,10 @@ $ErrorActionPreference = "Stop"
 # ---------------------------------------------------------------------------
 $script:CanonicalTaskName = "logicd"          # ONE name. Never \GitWitness etc.
 $script:CanonicalTaskPath = "\"               # root task folder
+# F-WD-022: the daemon runs as the ENROLLING USER (not SYSTEM) so it can read
+# that user's keyring + ~/.claude + ~/.codex. When elevated, $env:USERNAME is
+# still the invoking (enrolling) user.
+$script:RunAsUser = "$env:USERDOMAIN\$env:USERNAME"
 $script:ApiBaseUrl        = "https://api.ghostlogic.tech"
 $script:HealthUrl         = "$ApiBaseUrl/health"
 $script:DisplayName       = "GhostLogic Agent Watchdog"
@@ -209,15 +214,19 @@ function New-CanonicalTask {
     $escCfg = $script:ConfigPath.Replace("'", "''")
     $escLog = $runnerLog.Replace("'", "''")
     $taskCommand = "& '$escPy' -m logicd run --config '$escCfg' *>> '$escLog'"
-    $action    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"$taskCommand`""
-    $trigger   = New-ScheduledTaskTrigger -AtStartup
-    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    $action    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"$taskCommand`""
+    # F-WD-022 (2026-05-20): run as the ENROLLING USER, not SYSTEM. The daemon
+    # must read the user's per-user keyring (Windows Credential Manager is
+    # per-user) and the user's ~/.claude + ~/.codex sessions (`~` expands to
+    # the runas profile). SYSTEM can do neither. Logon trigger; least privilege.
+    $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $script:RunAsUser
+    $principal = New-ScheduledTaskPrincipal -UserId $script:RunAsUser -LogonType Interactive -RunLevel Limited
     $settings  = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
     try {
         Register-ScheduledTask -TaskName $script:CanonicalTaskName -TaskPath $script:CanonicalTaskPath `
             -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
             -Description $script:DisplayName -Force *>> $script:InstallLog | Out-Null
-        Write-Log "Registered canonical task $($script:CanonicalTaskPath)$($script:CanonicalTaskName) (SYSTEM, ONSTART)."
+        Write-Log "Registered canonical task $($script:CanonicalTaskPath)$($script:CanonicalTaskName) (run-as $script:RunAsUser, AtLogon)."
     } catch {
         Exit-Named "TASK_CREATE_FAILED" "Register-ScheduledTask failed: $($_.Exception.Message)"
     }
@@ -235,13 +244,24 @@ function Invoke-Rollback {
 
 function Invoke-PostInstallHealth {
     param([string]$PythonExe)
-    Write-Log "Post-install health: waiting 30s for the daemon to settle."
-    Start-Sleep -Seconds 30
-
-    $procs = Get-DaemonProcesses
-    if ($procs.Count -ne 1) {
-        Invoke-Rollback "expected exactly 1 logicd process, found $($procs.Count)"
-        Exit-Named "POST_INSTALL_HEALTH_FAILED" "process count = $($procs.Count)"
+    # Poll for the daemon to appear and settle. A logon/interactive task can
+    # take a few seconds to spawn its python child after Start-ScheduledTask,
+    # so poll up to 45s for exactly one daemon process rather than taking a
+    # single brittle snapshot. @() guarantees an array so .Count is never null.
+    Write-Log "Post-install health: polling up to 45s for the daemon to settle."
+    $deadline = (Get-Date).AddSeconds(45)
+    $procs = @()
+    do {
+        Start-Sleep -Seconds 3
+        $procs = @(Get-DaemonProcesses)
+    } while ($procs.Count -eq 0 -and (Get-Date) -lt $deadline)
+    # Give a busy first tick a moment, then confirm a stable single process.
+    Start-Sleep -Seconds 3
+    $procs = @(Get-DaemonProcesses)
+    $n = $procs.Count
+    if ($n -ne 1) {
+        Invoke-Rollback "expected exactly 1 logicd process, found $n"
+        Exit-Named "POST_INSTALL_HEALTH_FAILED" "process count = $n"
     }
     $ws = $procs[0].WorkingSetSize
     if ($ws -ge 500MB) {
@@ -364,7 +384,7 @@ Write-Log "=== Intended actions ==="
 Write-Log ("  migrate non-canonical launchers : " + ($(if ($nonCanonical.Count -gt 0) { "yes ($($nonCanonical.Count))" } else { "none" })))
 Write-Log ("  enroll                          : " + ($(if ($willEnroll) { "yes (fresh/reenroll)" } else { "no (healthy install, upgrade-in-place)" })))
 Write-Log  "  pip upgrade                     : yes"
-Write-Log ("  canonical task                  : $($script:CanonicalTaskPath)$($script:CanonicalTaskName) (SYSTEM)")
+Write-Log ("  canonical task                  : $($script:CanonicalTaskPath)$($script:CanonicalTaskName) (run-as $script:RunAsUser)")
 Write-Log ("  config                          : $script:ConfigPath")
 
 if ($DryRun) {
@@ -471,7 +491,10 @@ if (-not $existingTask) {
 } else {
     $action = ($existingTask.Actions | Select-Object -First 1)
     $principal = $existingTask.Principal
-    $drift = ($principal.UserId -notmatch 'SYSTEM') -or ($action.Arguments -notmatch 'logicd run')
+    # Drift if it's not running as the enrolling user (F-WD-022 - e.g. a stale
+    # SYSTEM task), or the action no longer launches the daemon.
+    $runAsShort = ($script:RunAsUser -split '\\')[-1]
+    $drift = ($principal.UserId -notmatch [regex]::Escape($runAsShort)) -or ($action.Arguments -notmatch 'logicd run')
     if ($drift) {
         Write-Log "Existing task drift detected; re-registering in place." "WARN"
         New-CanonicalTask -PythonExe $PythonExe
@@ -498,7 +521,7 @@ Write-Log "=== SUCCESS ==="
 Write-Log "  version    : $ver"
 Write-Log "  endpoint_id: $($cfg.api.endpoint_id)"
 Write-Log "  api.url    : $($cfg.api.url)"
-Write-Log "  task       : $($script:CanonicalTaskPath)$($script:CanonicalTaskName) (SYSTEM, running)"
+Write-Log "  task       : $($script:CanonicalTaskPath)$($script:CanonicalTaskName) (run-as $script:RunAsUser, running)"
 Write-Log "  config     : $script:ConfigPath"
 Write-Host "RESULT: OK (0)"
 exit $script:Exit.OK
