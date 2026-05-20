@@ -40,7 +40,9 @@ git log -p --all -- install.ps1 logicd/installer.py logicd/enroll.py | grep -i g
 ### Remediation (installer overhaul, 2026-05-20)
 
 The productized installer enforces, at install time:
-1. **Single canonical launcher**: `$script:CanonicalTaskName = "\logicd"` (SYSTEM). One name, ever.
+1. **Single canonical launcher**: `$script:CanonicalTaskName = "\logicd"`, run as the
+   enrolling user (logon trigger). One name, ever. *(Superseded the initial SYSTEM
+   choice — see F-WD-022: SYSTEM can't read the per-user keyring or `~/.claude`.)*
 2. **Dual-launcher detection (fail-closed)**: enumerate every scheduled task whose action references `logicd`/`ghostlogic-agent-watchdog` across all folders. If any non-canonical name exists, or more than one task references the daemon, **refuse** with exit `DUAL_LAUNCHER_DETECTED`.
 3. **`--force-remove-existing`**: disable+delete every non-canonical launcher, audit-logging each removal with its original definition, then proceed. (HP_Envy uses this once to clear the disabled `\GitWitness` residue.)
 4. Idempotent re-install never creates a second task; verifies/updates the canonical task in place.
