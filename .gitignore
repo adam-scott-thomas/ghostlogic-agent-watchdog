@@ -27,3 +27,10 @@ config.toml
 # harness/tooling scratch
 .tmp/
 .pytest_cache/
+.pytest-tmp/
+
+# forensic snapshots (frozen logs/dead-letter — multi-GB, never in git)
+audits/snapshots/
+
+# bundled installer binary (built artifact, not source)
+GhostLogicSetup.zip
