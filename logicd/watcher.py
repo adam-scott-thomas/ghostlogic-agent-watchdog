@@ -11,6 +11,7 @@ import asyncio
 import glob
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -27,6 +28,12 @@ from .client import IngestClient, KeyRevokedOrUnauthorized
 from .config import Config, WatchEntry
 from .redact import Redactor
 from .state import StateDB
+
+
+def pause_file_path(state_dir: Path) -> Path:
+    """Location of the auth-fatal pause sentinel (F-WD-010). Single source
+    of truth so `logicd run`, `logicd status`, and `logicd enroll` agree."""
+    return Path(state_dir) / "paused.json"
 
 
 class _FileEventHandler(FileSystemEventHandler):
@@ -60,6 +67,12 @@ class Forwarder:
         # (body_dict, source_dl_file). Original batch_id is preserved so
         # server-side dedup works on replay.
         self._presealed: list[tuple[dict, Path]] = []
+        # F-WD-010: auth-fatal pause state. When the server returns 401/403
+        # the daemon must stop attempting flushes (not loop forever on a
+        # dead key). The sentinel file persists the paused state across
+        # restarts; only re-enrollment clears it.
+        self._paused = False
+        self._pause_file = pause_file_path(cfg.state_dir)
 
     def _adapter_for(self, watch: WatchEntry) -> Adapter:
         a = self._adapters.get(watch.adapter)
@@ -81,6 +94,14 @@ class Forwarder:
         return results
 
     async def run(self) -> None:
+        # F-WD-010: refuse to start if a prior run paused on a revoked key.
+        # Resuming requires re-enrollment (which clears the sentinel).
+        if self._pause_file.exists():
+            self._paused = True
+            self.audit.emit("startup_blocked_paused", {"sentinel": str(self._pause_file)})
+            raise KeyRevokedOrUnauthorized(
+                0, f"paused sentinel present ({self._pause_file}); re-enroll to resume"
+            )
         self.audit.emit("startup", {
             "hostname": HOSTNAME, "api_url": self.cfg.api_url,
             "tick_seconds": self.cfg.tick_seconds, "window_days": self.cfg.window_days,
@@ -272,17 +293,55 @@ class Forwarder:
 
         Phase 2 — ship fresh live events. Unchanged from prior behavior:
           offsets commit on success; exceptions re-queue events intact."""
+        # F-WD-010: once paused, attempt no further flushes of either kind.
+        if self._paused:
+            return
         await self._flush_presealed(client)
         await self._flush_live(client)
+
+    def _enter_paused(self, exc: KeyRevokedOrUnauthorized) -> None:
+        """F-WD-010: record auth-fatal pause. Emits a structured `key_revoked`
+        audit event (status, last4 of the key, response excerpt) and writes a
+        sentinel so `logicd status` can surface it and the next `logicd run`
+        refuses to start until re-enrollment."""
+        self._paused = True
+        key_last4 = (self.cfg.api_key or "")[-4:]
+        self.audit.emit("key_revoked", {
+            "status": exc.status,
+            "key_last4": key_last4,
+            "endpoint_id": self.cfg.endpoint_id,
+            "response_excerpt": str(exc)[:500],
+        })
+        try:
+            self._pause_file.parent.mkdir(parents=True, exist_ok=True)
+            self._pause_file.write_text(json.dumps({
+                "reason": "key_revoked",
+                "status": exc.status,
+                "key_last4": key_last4,
+                "endpoint_id": self.cfg.endpoint_id,
+                "response_excerpt": str(exc)[:500],
+                "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }, indent=2), encoding="utf-8")
+        except Exception as e:
+            self.audit.emit("pause_sentinel_write_failed", {
+                "error": f"{type(e).__name__}: {e}",
+            })
 
     async def _flush_presealed(self, client: IngestClient) -> None:
         if not self._presealed:
             return
         remaining: list[tuple[dict, Path]] = []
-        for body, src_path in self._presealed:
+        items = self._presealed
+        for i, (body, src_path) in enumerate(items):
             bid = body.get("batch_id", "")
             try:
                 await client.ship_prepared(body)
+            except KeyRevokedOrUnauthorized as exc:
+                # F-WD-010: auth-fatal on the replay path. Keep this DL entry
+                # and every one not yet processed, enter paused, propagate.
+                self._presealed = remaining + items[i:]
+                self._enter_paused(exc)
+                raise
             except Exception as e:
                 self.audit.emit("dead_letter_reship_failed", {
                     "batch_id": bid,
@@ -336,6 +395,16 @@ class Forwarder:
                 await client.ship(batch, hostname=HOSTNAME)
                 self._commit_offsets(batch)
                 shipped += 1
+        except KeyRevokedOrUnauthorized as exc:
+            # F-WD-010: auth-fatal. Requeue the unshipped tail, enter the
+            # paused state (sentinel + structured audit), and propagate so
+            # the daemon exits non-zero instead of looping on a dead key.
+            unshipped = [ev for b in batches[shipped:] for ev in b]
+            self.queue.events = unshipped + self.queue.events
+            for ev in unshipped:
+                self.queue.bytes_accumulated += len(json.dumps(ev, separators=(",", ":")))
+            self._enter_paused(exc)
+            raise
         except Exception as e:
             # Only the unshipped tail is non-durable. Shipped slices already
             # advanced their offsets. Re-queue the remainder in order so

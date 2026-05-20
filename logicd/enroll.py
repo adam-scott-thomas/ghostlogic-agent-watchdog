@@ -240,6 +240,14 @@ def run_enroll(argv: list[str] | None = None) -> int:
     )
     ok, acl_desc = lock_acls(cfg_path)
 
+    # F-WD-010: a fresh enrollment is the documented way to resume after an
+    # auth-fatal pause. Clear any stale pause sentinel so `logicd run` starts.
+    try:
+        _, state_dir, _ = agent_paths(data_dir, AGENT_NAME)
+        (state_dir / "paused.json").unlink(missing_ok=True)
+    except Exception:
+        pass
+
     print()
     print("-- enrollment success --")
     print(f"  endpoint:  {resp.get('endpoint_name') or body['endpoint_name']}  ({endpoint_id})")
