@@ -43,6 +43,61 @@ logicd install
 
 `logicd enroll` redeems the one-time `gl_enroll_...` token with `https://api.ghostlogic.tech/api/v1/enroll`, writes the scoped `gl_agent_*` key locally, and does not print the full key. `logicd install` uses the enrolled config and does not prompt for a raw API key.
 
+## Installer
+
+For a one-command, fail-closed install/upgrade use the productized installer
+(`logicd-installer`, which drives the bundled `install.ps1`). It runs the same
+path for every host — including ours.
+
+```powershell
+# Elevated PowerShell:
+pip install --upgrade ghostlogic-agent-watchdog
+logicd-installer install --token gle_xxxxx
+```
+
+What it enforces (no flag combination can produce an unsafe state):
+
+- **Single canonical launcher** — scheduled task `\logicd`, run as SYSTEM. One name, ever.
+- **Dual-launcher detection (fail-closed)** — if any other task references the daemon, or more than one task does, the install **refuses**. Migrate an existing host with a stray task (e.g. a hand-rolled `\GitWitness`) by running once with `--force-remove-existing` (removal is audit-logged). See F-WD-021.
+- **Elevation required** — non-admin exits `NOT_ELEVATED`.
+- **HTTPS + UUID + keyring** — `api.url` must be `https://`; `endpoint_id` must be the server-issued UUID (never the hostname); the key lives only in the OS keyring. Any violation rolls back.
+- **Idempotent** — re-running upgrades the package, preserves `endpoint_id` + key, verifies the task in place, and bounces the service. Never creates a second task.
+- **Pre-install checks + 30s post-install health** with rollback on any failure.
+
+### Flags
+
+| Flag | Effect |
+|---|---|
+| `--token gle_...` | Enrollment token (required for fresh install / `--reenroll`). |
+| `--force-remove-existing` | Remove non-canonical launchers (F-WD-021 migration), then install. |
+| `--dry-run` | Run pre-install checks, print intended actions, change nothing. |
+| `--reenroll` | Force re-enrollment even if a healthy install exists. |
+| `--data-dir <path>` | Override the platform data directory. |
+| `logicd-installer uninstall` | Remove task + config + pause sentinel. **Preserves** the keyring entry and `audit.log` (forensic record). |
+
+### Installer error codes
+
+Every failure exits non-zero with a named code:
+
+| Code | Meaning |
+|---|---|
+| `NOT_ELEVATED` (10) | Re-launch from an elevated PowerShell. |
+| `PYTHON_TOO_OLD` (11) | Python 3.11+ required. |
+| `API_UNREACHABLE` (12) | `https://api.ghostlogic.tech/health` did not return 200. |
+| `DUAL_LAUNCHER_DETECTED` (13) | A non-canonical/extra launcher exists; re-run with `--force-remove-existing`. |
+| `TOKEN_FORMAT_INVALID` (14) | Token must look like `gle_...`. |
+| `WHEEL_INSTALL_FAILED` (20) | `pip install` failed. |
+| `IMPORT_VERIFY_FAILED` (21) | `import logicd` failed post-install. |
+| `ENROLL_HTTP_ERROR` (30) | Enrollment HTTP request failed. |
+| `ENROLL_RETURNED_HTTP_URL` (31) | Server returned a non-HTTPS `api.url` (rolled back). |
+| `ENROLL_RETURNED_NON_UUID` (32) | Server/config `endpoint_id` is not a UUID (rolled back, F-WD-020). |
+| `KEYRING_MIGRATE_FAILED` (33) | Could not move the key out of the TOML into the keyring. |
+| `TASK_CREATE_FAILED` (40) | Scheduled-task create/start/remove failed. |
+| `POST_INSTALL_HEALTH_FAILED` (50) | Health check failed 30s after start (rolled back). |
+| `UNINSTALL_FAILED` (60) | Uninstall step failed. |
+
+The daemon-side `allow_insecure_url` (F-WD-019) is a **daemon** dev escape hatch, not an installer knob — the installer never accepts `http://`.
+
 ### Default locations
 
 | Platform | Config + state directory | ACL method | Service instructions |

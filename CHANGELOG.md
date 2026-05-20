@@ -1,0 +1,46 @@
+# Changelog
+
+## Unreleased
+
+### Installer (productized)
+- **Canonical scheduled task is now `\logicd` (SYSTEM).** One name, ever — never
+  `\GitWitness`, `\logicd-watchdog`, or `\ghostlogic-agent`.
+- **Dual-launcher detection (fail-closed).** The installer enumerates every
+  scheduled task referencing the daemon (across all folders, elevated). If any
+  non-canonical launcher exists, or more than one task references the daemon, it
+  **refuses** with `DUAL_LAUNCHER_DETECTED`. The dual-launcher state that caused
+  the incidents on **2026-05-09** and **2026-05-19** (a hand-rolled `\GitWitness`
+  task running alongside the canonical `\logicd` SYSTEM task) is now actively
+  detected and refused. See **F-WD-021**
+  (`audits/AUDIT_2026-05-20_F-WD-021_dual_launcher.md`).
+- **Migration:** existing installs with `\GitWitness` or any other task name must
+  run the installer **once** with `--force-remove-existing` to migrate. The stray
+  launcher is disabled, deleted, and audit-logged; only `\logicd` remains.
+- **Idempotent.** Re-running on a healthy enrolled install upgrades the package,
+  preserves `endpoint_id` + keyring key (no re-enroll unless `--reenroll`),
+  re-validates the config, verifies/updates the task in place, and bounces the
+  service. Never creates a second task.
+- **Fail-closed config gates** (with rollback): refuse `http://` api.url
+  (`ENROLL_RETURNED_HTTP_URL`), refuse non-UUID `endpoint_id`
+  (`ENROLL_RETURNED_NON_UUID`, F-WD-020), and require the key in the OS keyring
+  (TOML literal migrated out).
+- **`logicd-installer` console script** (`logicd-installer install|uninstall`),
+  plus `install.ps1 -Uninstall`. Uninstall preserves the keyring entry and
+  `audit.log` (forensic record — Blackbeard).
+- **Pre-install checks** (elevation, Python ≥3.11, API `/health` reachability,
+  dual-launcher, token format) and a **30-second post-install health check**
+  (single PID, working set < 500 MB, events flowing, no 401/403/413, not paused),
+  both with structured exit codes. `--dry-run` prints intended actions and
+  changes nothing.
+
+### Daemon (P1a / P2a, prior PRs)
+- F-WD-019: refuse non-HTTPS `api.url` at config load (`allow_insecure_url` dev
+  escape hatch).
+- F-WD-012: slice flush batches under 1000 events / 5 MiB.
+- F-WD-011: restrict watch matching to the `*.jsonl` glob.
+- F-WD-010: hard-pause on 401/403 (`logicd status`, pause sentinel, re-enroll to
+  resume).
+- F-WD-013: disclose exactly what private mode transmits.
+- P2a: event-builder emits real `subtype` + `tool_name` (event schema 1.1).
+- F-WD-020 (pending): client never asserts endpoint identity; reject non-UUID
+  `endpoint_id` at config load.
