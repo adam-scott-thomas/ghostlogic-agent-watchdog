@@ -22,7 +22,7 @@ from fnmatch import fnmatch
 from .adapters import ADAPTERS, Adapter
 from .adapters.base import HOSTNAME
 from .audit import AuditLog
-from .batch import BatchQueue, next_flush_delay
+from .batch import BatchQueue, next_flush_delay, slice_events
 from .client import IngestClient, KeyRevokedOrUnauthorized
 from .config import Config, WatchEntry
 from .redact import Redactor
@@ -317,18 +317,30 @@ class Forwarder:
         events = self.queue.drain()
         if not events:
             return
+        # F-WD-012: slice into batches no larger than the event-count and
+        # byte-size caps. Each slice ships as its own POST with its own
+        # deterministic batch_id; offsets commit per shipped slice so a
+        # mid-run failure still persists everything that landed.
+        batches = slice_events(events)
+        shipped = 0
         try:
-            await client.ship(events, hostname=HOSTNAME)
-            self._commit_offsets(events)
+            for batch in batches:
+                await client.ship(batch, hostname=HOSTNAME)
+                self._commit_offsets(batch)
+                shipped += 1
         except Exception as e:
+            # Only the unshipped tail is non-durable. Shipped slices already
+            # advanced their offsets. Re-queue the remainder in order so
+            # line_number / offset invariants hold.
+            unshipped = [ev for b in batches[shipped:] for ev in b]
             self.audit.emit("flush_failed", {
                 "error": f"{type(e).__name__}: {e}",
-                "event_count": len(events),
+                "event_count": len(unshipped),
+                "shipped_batches": shipped,
+                "total_batches": len(batches),
             })
-            # Events are not durable. Re-queue so the next flush retries them.
-            # Preserve order so line_number / offset invariants hold.
-            self.queue.events = events + self.queue.events
-            for ev in events:
+            self.queue.events = unshipped + self.queue.events
+            for ev in unshipped:
                 self.queue.bytes_accumulated += len(json.dumps(ev, separators=(",", ":")))
 
     def _commit_offsets(self, events: list[dict]) -> None:
