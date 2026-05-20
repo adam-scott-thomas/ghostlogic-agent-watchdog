@@ -171,8 +171,10 @@ def run_enroll(argv: list[str] | None = None) -> int:
                     help="Don't include the OS user in the enrollment request")
     args = ap.parse_args(argv)
 
-    if not args.token.startswith("gl_enroll_"):
-        print("ERROR: token must start with 'gl_enroll_'", file=sys.stderr)
+    # Canonical enrollment-token prefix is `gle_` (server-issued). `gl_enroll_`
+    # is the legacy form still accepted for older dashboards.
+    if not (args.token.startswith("gle_") or args.token.startswith("gl_enroll_")):
+        print("ERROR: token must start with 'gle_' (or legacy 'gl_enroll_')", file=sys.stderr)
         return 2
 
     hostname = socket.gethostname()

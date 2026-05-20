@@ -406,8 +406,14 @@ Write-Log "Installed logicd $ver"
 # Enroll (fresh / reenroll) or re-template (idempotent upgrade)
 if ($willEnroll) {
     Write-Log "Enrolling (token redacted)."
+    # Capture stderr WITHOUT letting $ErrorActionPreference='Stop' turn a
+    # non-zero `logicd enroll` (which prints to stderr) into a bare exit-1
+    # throw. We want to read $LASTEXITCODE and emit a NAMED code instead.
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     $enrollOut = & $PythonExe -m logicd enroll --token $Token --api-url $script:ApiBaseUrl --endpoint-name $env:COMPUTERNAME --agent-id logicd --data-dir $DataDir 2>&1
     $enrollExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEAP
     $agentKeyPattern = ([regex]::Escape("gl" + "_agent_")) + "\S+"
     foreach ($l in $enrollOut) {
         Add-Content -LiteralPath $script:InstallLog -Value (($l | Out-String).TrimEnd() -replace $agentKeyPattern, "[REDACTED_AGENT_KEY]") -Encoding UTF8
