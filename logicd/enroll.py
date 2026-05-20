@@ -245,14 +245,18 @@ def run_enroll(argv: list[str] | None = None) -> int:
     server_api_url = resp.get("api_url") or args.api_url
 
     # Persist to OS keyring first (audit F-WD-003 hardening, 2026-05-01).
-    # If the keyring backend is unavailable on this host, the TOML
-    # literal below is still the authoritative copy.
     from .config import write_api_key as _write_keyring
     keyring_ok = _write_keyring(endpoint_id, plaintext)
 
+    # When the keyring write succeeds, the TOML carries NO key literal —
+    # keyring is the sole source (installer requirement #6). Only when the
+    # keyring backend is unavailable do we fall back to the plaintext literal.
+    # This also avoids the migrate-key-vs-ACL deadlock: the config is ACL-
+    # locked read-only right after this, so there's no later chance to blank it.
+    toml_key = "" if keyring_ok else plaintext
     cfg_path = _write_enrolled_config(
         data_dir=data_dir, agent_name=AGENT_NAME, api_url=server_api_url,
-        api_key=plaintext, endpoint_id=endpoint_id,
+        api_key=toml_key, endpoint_id=endpoint_id,
     )
     ok, acl_desc = lock_acls(cfg_path)
 
