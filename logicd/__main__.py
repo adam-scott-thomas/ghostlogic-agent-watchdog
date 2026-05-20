@@ -10,6 +10,7 @@
 from __future__ import annotations
 import argparse
 import asyncio
+import json
 import signal
 import sys
 from pathlib import Path
@@ -21,7 +22,7 @@ from .config import Config
 from .demo import run_demo_dog
 from .enroll import run_enroll
 from .installer import run_installer
-from .watcher import Forwarder
+from .watcher import Forwarder, pause_file_path
 
 
 EXIT_OK = 0
@@ -33,8 +34,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="logicd")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    install_p = sub.add_parser("install", help="Interactive cross-platform installer")
+    install_p = sub.add_parser(
+        "install",
+        help="Install persistent runtime using the existing enrolled config",
+    )
     install_p.add_argument("--data-dir", help="Override the default platform data directory")
+    install_p.add_argument(
+        "--legacy-api-key",
+        action="store_true",
+        help="Legacy/manual mode: prompt for gl_agent_* and write config directly",
+    )
 
     enroll_p = sub.add_parser(
         "enroll",
@@ -46,6 +55,7 @@ def main() -> int:
                           help="Override the API base URL (default: https://api.ghostlogic.tech)")
     enroll_p.add_argument("--data-dir", help="Override the default data directory")
     enroll_p.add_argument("--endpoint-name", help="Override the endpoint name")
+    enroll_p.add_argument("--endpoint-id", help="Override the endpoint id")
     enroll_p.add_argument("--agent-id", default="logicd",
                           help="Agent identifier (default: logicd)")
     enroll_p.add_argument("--no-os-user", action="store_true",
@@ -53,6 +63,12 @@ def main() -> int:
 
     run_p = sub.add_parser("run", help="Run the forwarder in foreground")
     run_p.add_argument("--config", required=True, help="Path to config.toml")
+
+    status_p = sub.add_parser(
+        "status",
+        help="Report whether the daemon is paused (e.g. after a revoked key)",
+    )
+    status_p.add_argument("--config", required=True, help="Path to config.toml")
 
     # Demo-dog onboarding (separate from `enroll`; pre-provisioned key,
     # ingester-only role, ghostlogic-demo tenant). Production path is
@@ -83,6 +99,8 @@ def main() -> int:
         extra = []
         if args.data_dir:
             extra = ["--data-dir", args.data_dir]
+        if args.legacy_api_key:
+            extra += ["--legacy-api-key"]
         return run_installer(extra + unknown)
     if args.cmd == "enroll":
         # Re-construct argv for run_enroll (it parses its own args).
@@ -93,11 +111,15 @@ def main() -> int:
             forwarded += ["--data-dir", args.data_dir]
         if args.endpoint_name:
             forwarded += ["--endpoint-name", args.endpoint_name]
+        if args.endpoint_id:
+            forwarded += ["--endpoint-id", args.endpoint_id]
         if args.no_os_user:
             forwarded += ["--no-os-user"]
         return run_enroll(forwarded + unknown)
     if args.cmd == "run":
         return _run(Path(args.config))
+    if args.cmd == "status":
+        return _status(Path(args.config))
     if args.cmd == "migrate-key":
         return _migrate_key(Path(args.config), commit=args.commit)
     if args.cmd == "demo-dog":
@@ -168,8 +190,53 @@ def _migrate_key(config_path: Path, *, commit: bool) -> int:
     return 0
 
 
+def _status(config_path: Path) -> int:
+    """Report paused/not-paused by reading the F-WD-010 pause sentinel.
+
+    Reads only `state_dir` from the TOML (not full Config.load) so it works
+    even when the key/url would otherwise fail to load — which is exactly
+    the situation an operator is in when checking why the daemon stopped."""
+    import tomllib as _tomllib
+    if not config_path.exists():
+        print(f"ERROR: config not found: {config_path}", file=sys.stderr)
+        return EXIT_ERROR
+    with config_path.open("rb") as f:
+        raw = _tomllib.load(f)
+    state_dir = Path(str(raw.get("state_dir", ""))).expanduser()
+    pause_file = pause_file_path(state_dir)
+    if pause_file.exists():
+        try:
+            data = json.loads(pause_file.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+        print("logicd: PAUSED")
+        print(f"  reason:      {data.get('reason', 'unknown')}")
+        print(f"  status:      {data.get('status', '?')}")
+        print(f"  key_last4:   {data.get('key_last4', '?')}")
+        print(f"  endpoint_id: {data.get('endpoint_id', '?')}")
+        print(f"  since:       {data.get('ts', '?')}")
+        excerpt = str(data.get("response_excerpt", ""))[:200]
+        if excerpt:
+            print(f"  response:    {excerpt}")
+        print("  resume:      re-enroll (python -m logicd enroll --token gl_enroll_...)")
+        return EXIT_AUTH_FATAL
+    print("logicd: not paused")
+    return EXIT_OK
+
+
 def _run(config_path: Path) -> int:
     cfg = Config.load(config_path)
+    # F-WD-010: refuse to start if a prior run paused on a revoked key.
+    # Re-enrollment clears the sentinel.
+    pause_file = pause_file_path(cfg.state_dir)
+    if pause_file.exists():
+        print(
+            "[logicd] PAUSED (F-WD-010): the API key was revoked or "
+            "unauthorized on a prior run. The daemon will not start until you "
+            "re-enroll:\n  python -m logicd enroll --token gl_enroll_...",
+            file=sys.stderr,
+        )
+        return EXIT_AUTH_FATAL
     if cfg.demo_mode:
         # Visually obvious so an operator skimming logs can't miss it.
         # Audit ref: demo-mode onboarding (2026-05-04). Production
@@ -215,5 +282,3 @@ def _run(config_path: Path) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghostlogic-agent-watchdog"
-version = "0.3.0"
+version = "0.3.5"
 description = "Forensic forwarder for AI-agent coding sessions (Claude Code, Codex CLI). Tick-batches transcripts and ships tamper-evident receipts to GhostLogic Blackbox."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -79,6 +79,9 @@ Changelog = "https://github.com/adam-scott-thomas/ghostlogic-agent-watchdog/rele
 
 [tool.hatch.build.targets.wheel]
 packages = ["logicd"]
+exclude = [
+    "logicd/agent_watchdog.py",
+]
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -102,6 +105,9 @@ exclude = [
     "dev-config.toml",
     "*.db",
     "audit.log",
+    "logicd/agent_watchdog.py",
+    "tests/test_agent_watchdog_entrypoint.py",
+    "tests/test_windows_setup_zip.py",
 ]
 
 [tool.ruff]

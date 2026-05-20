@@ -11,6 +11,7 @@ from logicd.installer import (
     default_data_dir, service_instructions, platform_name,
     windows_service_instructions, macos_service_instructions,
     linux_service_instructions, write_config, lock_acls, agent_paths,
+    run_installer,
 )
 
 
@@ -59,6 +60,55 @@ def test_windows_instructions_contain_nssm_and_taskscheduler(tmp_path: Path):
     assert "nssm install logicd" in out
     assert 'nssm set logicd DisplayName "GhostLogic Agent Watchdog"' in out
     assert "schtasks /create /tn logicd" in out
+
+
+def test_logicd_install_uses_existing_windows_config(tmp_path: Path, capsys):
+    cfg_path = tmp_path / "GhostLogic" / "agents" / "logicd.toml"
+    cfg_path.parent.mkdir(parents=True)
+    cfg_path.write_text("placeholder", encoding="utf-8")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        class Result:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+        return Result()
+
+    with patch.object(sys, "platform", "win32"), \
+         patch("logicd.installer.is_windows_admin", return_value=True), \
+         patch("logicd.installer.subprocess.run", side_effect=fake_run):
+        rc = run_installer(["--data-dir", str(tmp_path / "GhostLogic")])
+
+    assert rc == 0
+    assert any(cmd[:3] == ["schtasks", "/create", "/tn"] and cmd[3] == "logicd" for cmd in calls)
+    assert any(cmd[:3] == ["schtasks", "/run", "/tn"] and cmd[3] == "logicd" for cmd in calls)
+    out = capsys.readouterr().out
+    assert "persistent task installed" in out
+    assert str(cfg_path) in out
+
+
+def test_logicd_install_requires_existing_config(tmp_path: Path, capsys):
+    with patch.object(sys, "platform", "win32"), \
+         patch("logicd.installer.is_windows_admin", return_value=True):
+        rc = run_installer(["--data-dir", str(tmp_path / "GhostLogic")])
+
+    assert rc == 2
+    assert "Run `logicd enroll --token" in capsys.readouterr().err
+
+
+def test_logicd_install_requires_admin_on_windows(tmp_path: Path, capsys):
+    cfg_path = tmp_path / "GhostLogic" / "agents" / "logicd.toml"
+    cfg_path.parent.mkdir(parents=True)
+    cfg_path.write_text("placeholder", encoding="utf-8")
+
+    with patch.object(sys, "platform", "win32"), \
+         patch("logicd.installer.is_windows_admin", return_value=False):
+        rc = run_installer(["--data-dir", str(tmp_path / "GhostLogic")])
+
+    assert rc == 5
+    assert "Administrator" in capsys.readouterr().err
 
 
 def test_macos_instructions_contain_launchd(tmp_path: Path):
@@ -114,4 +164,3 @@ def test_lock_acls_sets_owner_only_on_unix(tmp_path: Path):
     assert "chmod 600" in desc
     mode = p.stat().st_mode & 0o777
     assert mode == 0o600
-

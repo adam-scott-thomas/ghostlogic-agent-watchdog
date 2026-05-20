@@ -8,10 +8,11 @@ API-key resolution (audit F-WD-003, 2026-05-01):
     2. Plain `api.key` literal in the TOML file (legacy / fallback).
     3. KeyError if neither exists.
 
-  The `enroll` and `install` commands write to BOTH locations so that
-  freshly-enrolled agents work whether the keyring is reachable or not;
-  steady-state operation prefers the keyring. To migrate an existing
-  agent off plaintext TOML, run `python -m logicd migrate-key`.
+  The `enroll` command writes to BOTH locations so freshly-enrolled agents
+  work whether the keyring is reachable or not; steady-state operation
+  prefers the keyring. Legacy `logicd install --legacy-api-key` also writes
+  both locations. To migrate an existing agent off plaintext TOML, run
+  `python -m logicd migrate-key`.
 """
 from __future__ import annotations
 import logging
@@ -25,6 +26,14 @@ except ImportError:  # graceful: fall through to TOML
     _keyring = None  # type: ignore[assignment]
 
 KEYRING_SERVICE = "ghostlogic-agent-watchdog"
+
+
+class InsecureApiUrlError(ValueError):
+    """api.url is not https:// and allow_insecure_url was not set.
+
+    Audit ref: F-WD-019 (2026-05-19). A non-HTTPS endpoint sends the bearer
+    token and every event payload in cleartext. We refuse to start rather
+    than let production silently regress to http://."""
 
 
 def _keyring_username(endpoint_id: str) -> str:
@@ -103,6 +112,16 @@ class WatchEntry:
 class PrivacyConfig:
     """Controls what leaves the machine.
 
+    DISCLOSURE (F-WD-013, 2026-05-19) — read this verbatim:
+      Private mode: transcript content is NOT transmitted. File paths,
+      session IDs, hostname, OS username, per-line SHA-256 fingerprints,
+      event subtype, and tool names ARE transmitted.
+    "Private" (include_payload=False) means the *content* of each line
+      stays local. It does NOT mean nothing leaves the machine — the
+      identity/topology fields above ship unconditionally so the server can
+      prove an event existed. (subtype + tool_name extraction lands in P2a;
+      named here so the disclosure does not lag the code.)
+
     include_payload=False (default): adapters strip the parsed JSON payload
       from every event before shipping. Server still receives event_id,
       sha256, byte offsets, line number, source, session id, hostname,
@@ -148,6 +167,11 @@ class Config:
     # endpoint isolation v1 (audit F-WD-002, 2026-05-01) — empty string
     # signals "fall back to hostname-only identity on the wire".
     endpoint_id: str = ""
+    # allow_insecure_url: opt-in escape hatch for local dev/staging only.
+    # Hard-defaults False. When True, a non-https api.url is permitted but
+    # every startup logs a WARN. Production must never set this.
+    # Audit ref: F-WD-019 (2026-05-19).
+    allow_insecure_url: bool = False
     # Demo-mode fields (2026-05-04). Populated by `logicd demo-dog`;
     # production `logicd enroll` leaves these at defaults. demo_mode
     # is the load-bearing flag: the daemon prints a "Demo Mode"
@@ -184,12 +208,35 @@ class Config:
             exclude_paths=tuple(priv.get("exclude_paths", ())),
         )
         endpoint_id = str(api.get("endpoint_id", ""))
+
+        # F-WD-019 (2026-05-19): refuse non-HTTPS endpoints unless the
+        # operator explicitly opts in for dev/staging. Checked before key
+        # resolution so a misconfigured prod box fails fast and loud.
+        api_url = str(api["url"]).rstrip("/")
+        allow_insecure_url = bool(api.get("allow_insecure_url", False))
+        if not api_url.lower().startswith("https://"):
+            if allow_insecure_url:
+                logging.getLogger(__name__).warning(
+                    "F-WD-019: api.url=%r is not HTTPS but allow_insecure_url=true. "
+                    "The bearer token and every event payload will transit in "
+                    "CLEARTEXT. DEV/STAGING ONLY — never set this in production.",
+                    api_url,
+                )
+            else:
+                raise InsecureApiUrlError(
+                    f"F-WD-019: api.url must use https:// (got {api_url!r}). "
+                    "Refusing to start: a non-HTTPS endpoint sends the bearer "
+                    "token and every event payload in cleartext. For local "
+                    "dev/staging, set `allow_insecure_url = true` under [api] "
+                    "to override (this logs a WARN at every startup)."
+                )
+
         # Prefer keyring; fall back to TOML literal. See module docstring.
         # `api.get("key", "")` because TOML may legitimately omit the
         # literal once migrated to keyring.
         resolved_api_key = read_api_key(endpoint_id, str(api.get("key", "")))
         return Config(
-            api_url=api["url"].rstrip("/"),
+            api_url=api_url,
             api_key=resolved_api_key,
             state_dir=Path(raw["state_dir"]).expanduser(),
             audit_log=Path(raw["audit_log"]).expanduser(),
@@ -200,6 +247,7 @@ class Config:
             privacy=privacy,
             heartbeat_seconds=int(raw.get("heartbeat_seconds", 60)),
             endpoint_id=endpoint_id,
+            allow_insecure_url=allow_insecure_url,
             demo_mode=bool(demo.get("mode", False)),
             demo_tenant=str(demo.get("tenant", "") or ""),
             dashboard_url=str(demo.get("dashboard_url", "") or ""),

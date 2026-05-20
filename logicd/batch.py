@@ -26,6 +26,42 @@ def batch_id(events: list[dict]) -> str:
     return h.hexdigest()
 
 
+def _event_bytes(event: dict) -> int:
+    return len(json.dumps(event, separators=(",", ":")).encode("utf-8"))
+
+
+def slice_events(
+    events: list[dict],
+    *,
+    max_events: int = MAX_EVENTS_PER_BATCH,
+    max_bytes: int = MAX_BYTES_PER_BATCH,
+) -> list[list[dict]]:
+    """Greedily split events so no batch exceeds max_events OR max_bytes
+    (sum of serialized-JSON event sizes), whichever hits first.
+
+    A single event larger than max_bytes still ships alone — it cannot be
+    split further, so it gets its own batch rather than being dropped.
+
+    Audit ref: F-WD-012 (2026-05-19). `_flush_live` previously shipped
+    whatever `drain()` returned; a busy file or a startup priming pass
+    could produce a multi-hundred-MB POST that nginx 413s on every replay,
+    which is exactly what drove the May 9/19 dead-letter doom loop."""
+    batches: list[list[dict]] = []
+    cur: list[dict] = []
+    cur_bytes = 0
+    for e in events:
+        sz = _event_bytes(e)
+        if cur and (len(cur) >= max_events or cur_bytes + sz > max_bytes):
+            batches.append(cur)
+            cur = []
+            cur_bytes = 0
+        cur.append(e)
+        cur_bytes += sz
+    if cur:
+        batches.append(cur)
+    return batches
+
+
 @dataclass
 class BatchQueue:
     events: list[dict] = field(default_factory=list)
