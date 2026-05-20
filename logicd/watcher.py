@@ -245,12 +245,20 @@ class Forwarder:
     @staticmethod
     def _watch_for_path(p: Path, watches: Iterable[WatchEntry]) -> WatchEntry | None:
         s = str(p).replace("\\", "/")
+        name = Path(s).name
         for w in watches:
             for pat in w.paths:
                 expanded = str(Path(pat).expanduser()).replace("\\", "/")
-                # cheap prefix match on the directory root
+                # cheap prefix match on the directory root...
                 root = expanded.split("*")[0]
-                if s.startswith(root):
+                # ...AND the filename must match the pattern's final segment.
+                # F-WD-011 (2026-05-19): the prefix-only check let everything
+                # under ~/.claude/projects/ through — MEMORY.md, tool-results/
+                # *.txt, sessions-index.json. 76% of the May 9 buffer (1.16M
+                # events) was non-jsonl noise. fnmatch on the tail restores the
+                # `*.jsonl` gate without re-globbing the filesystem.
+                tail = expanded.rsplit("/", 1)[-1]
+                if s.startswith(root) and fnmatch(name, tail):
                     return w
         return None
 
