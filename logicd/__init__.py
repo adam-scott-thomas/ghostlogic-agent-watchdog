@@ -10,4 +10,6 @@
 __version__ = "0.3.5"
 CAPTURE_VERSION = __version__
 CAPTURED_BY = "logicd"
-EVENT_SCHEMA_VERSION = "1.0"
+# 1.1 (P2a, 2026-05-20): added top-level tool_name; subtype now carries the
+# source line's own type (e.g. "assistant") instead of the "role:<x>" form.
+EVENT_SCHEMA_VERSION = "1.1"

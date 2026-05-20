@@ -83,9 +83,11 @@ class CodexAdapter(Adapter):
                             event_ns = int(obj["ts"]) * 1_000_000_000
                         if not session_id:
                             session_id = obj.get("session_id")
-                        subtype = "history_entry"
+                        subtype = "command_history"
+                    subtype = str(subtype) if subtype is not None else None
                 except Exception:
                     payload = {"_parse_error": True, "raw": raw_stripped.decode("utf-8", errors="replace")}
+                    subtype = "parse_error"
 
                 evt = make_event(
                     source="codex-cli",

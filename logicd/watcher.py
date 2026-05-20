@@ -197,6 +197,7 @@ class Forwarder:
             "event_type": "heartbeat",
             "event_id": str(_uuid.uuid4()),
             "subtype": kind,
+            "tool_name": None,
             "tick_index": tick_for_event_ns(now_ns, self.cfg.tick_seconds),
             "captured_at_ns": now_ns,
             "captured_by": CAPTURED_BY,

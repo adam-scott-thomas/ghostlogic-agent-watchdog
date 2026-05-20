@@ -35,16 +35,24 @@ def make_event(
     tick_seconds: int,
     payload: dict | None,
     subtype: str | None = None,
+    tool_name: str | None = None,
 ) -> dict:
     """Canonical event shape. Every adapter MUST produce events through this.
 
     byte_offset + byte_length = bytes of the payload; byte_end is the file offset
-    just after the terminating newline (what file.tell() returns after readline())."""
+    just after the terminating newline (what file.tell() returns after readline()).
+
+    subtype = the source line's own type (Claude: user|assistant|summary|...;
+    Codex: function_call|message|...). tool_name = the invoked tool for a
+    tool_use line (Edit|Bash|Read|...). Both are top-level so the inspector
+    reads the activity category without re-parsing the payload, and both ship
+    even in private mode (include_payload=false). P2a (2026-05-20)."""
     return {
         "event_schema_version": EVENT_SCHEMA_VERSION,
         "event_type": "tool_event",
         "event_id": str(uuid.uuid4()),
         "subtype": subtype,
+        "tool_name": tool_name,
         "tick_index": tick_for_event_ns(event_ns, tick_seconds),
         "captured_at_ns": time.time_ns(),
         "captured_by": CAPTURED_BY,
