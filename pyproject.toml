@@ -69,6 +69,7 @@ dev = [
 
 [project.scripts]
 logicd = "logicd.__main__:main"
+logicd-installer = "logicd.installer_cli:main"
 
 [project.urls]
 Homepage = "https://github.com/adam-scott-thomas/ghostlogic-agent-watchdog"
@@ -82,6 +83,10 @@ packages = ["logicd"]
 exclude = [
     "logicd/agent_watchdog.py",
 ]
+# Bundle the Windows installer next to the package so `logicd-installer`
+# can locate and invoke it after a `pip install`.
+[tool.hatch.build.targets.wheel.force-include]
+"install.ps1" = "logicd/install.ps1"
 
 [tool.hatch.build.targets.sdist]
 include = [
