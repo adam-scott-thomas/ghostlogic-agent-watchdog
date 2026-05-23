@@ -183,6 +183,11 @@ class Config:
     # every startup logs a WARN. Production must never set this.
     # Audit ref: F-WD-019 (2026-05-19).
     allow_insecure_url: bool = False
+    # compress_uploads: gzip the request body and send Content-Encoding: gzip.
+    # Hard-defaults False. ONLY enable after the ingest server is deployed with
+    # gzip-request support (server_fastapi_v2 GzipRequestMiddleware) — a gzipped
+    # POST to a server without it 422s every batch. Audit ref: F-WD-015.
+    compress_uploads: bool = False
     # Demo-mode fields (2026-05-04). Populated by `logicd demo-dog`;
     # production `logicd enroll` leaves these at defaults. demo_mode
     # is the load-bearing flag: the daemon prints a "Demo Mode"
@@ -273,6 +278,7 @@ class Config:
             heartbeat_seconds=int(raw.get("heartbeat_seconds", 60)),
             endpoint_id=endpoint_id,
             allow_insecure_url=allow_insecure_url,
+            compress_uploads=bool(api.get("compress_uploads", False)),
             demo_mode=bool(demo.get("mode", False)),
             demo_tenant=str(demo.get("tenant", "") or ""),
             dashboard_url=str(demo.get("dashboard_url", "") or ""),

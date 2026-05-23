@@ -182,6 +182,40 @@ async def test_dead_letter_parked_gzipped_and_legacy_replays(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_oversized_dead_letter_is_split_on_replay(tmp_path: Path):
+    """F-WD-014: a parked body exceeding the per-batch caps is exploded into
+    several smaller files so replay can drain it instead of 413ing forever.
+    The original is archived (Blackbeard); sub-batches get fresh batch_ids and
+    every event is preserved exactly once."""
+    cfg = _cfg(tmp_path, watches=())
+    dl_dir = cfg.state_dir / "dead_letter"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1500 events > MAX_EVENTS_PER_BATCH (1000) → must split into 2 sub-batches.
+    events = [{"event_id": f"e-{i}", "payload": {}} for i in range(1500)]
+    ORIGINAL_BID = "OVERSIZED" + "0" * 55
+    parked = {"reason": "retries_exhausted", "body": {
+        "batch_id": ORIGINAL_BID, "source_id": "h", "agent_id": "logicd",
+        "endpoint_name": "h/logicd", "timestamp": "2026-05-23T00:00:00Z",
+        "events": events}}
+    big = dl_dir / "1_oversized.json"
+    big.write_text(json.dumps(parked))
+
+    fwd = Forwarder(cfg)
+    fwd._replay_dead_letter(dl_dir)
+
+    assert len(fwd._presealed) == 2, "oversized body must split into 2 sub-batches"
+    counts = sorted(len(b["events"]) for b, _ in fwd._presealed)
+    assert counts == [500, 1000]
+    seen = [e["event_id"] for b, _ in fwd._presealed for e in b["events"]]
+    assert sorted(seen) == sorted(e["event_id"] for e in events), "no event lost or duplicated"
+    assert all(b["batch_id"] != ORIGINAL_BID for b, _ in fwd._presealed), "fresh batch_ids"
+    # Original archived, not deleted (Blackbeard).
+    assert not big.exists()
+    assert (dl_dir / "replayed" / "1_oversized.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_dead_letter_reship_failure_keeps_file(tmp_path: Path):
     """If re-ship fails, the DL file stays in place and gets retried next flush."""
     cfg = _cfg(tmp_path, watches=())

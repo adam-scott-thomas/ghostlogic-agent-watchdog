@@ -39,9 +39,11 @@ class IngestClient:
         dead_letter_dir: Path,
         max_concurrent: int = 3,
         endpoint_id: str = "",
+        compress: bool = False,
     ):
         self.api_url = api_url
         self.endpoint_id = endpoint_id  # F-WD-002: surface endpoint_id on the wire
+        self._compress = compress  # F-WD-015: gzip request body on the wire
         self._headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -105,10 +107,20 @@ class IngestClient:
         # crash-restart retries (which produce the same deterministic batch_id)
         # are guaranteed safe even if the server-side dedup window is short.
         headers = {**self._headers, "Idempotency-Key": bid}
+        # F-WD-015: gzip the body on the wire when enabled. aiohttp would set
+        # Content-Type for json=, but we send raw bytes via data= here, so
+        # Content-Type (application/json) already lives in self._headers.
+        if self._compress:
+            post_kwargs = {
+                "data": gzip.compress(json.dumps(body).encode()),
+                "headers": {**headers, "Content-Encoding": "gzip"},
+            }
+        else:
+            post_kwargs = {"json": body, "headers": headers}
         backoff = 1.0
         for attempt in range(6):
             try:
-                async with self._session.post(url, json=body, headers=headers) as r:
+                async with self._session.post(url, **post_kwargs) as r:
                     status = r.status
                     text = await r.text()
                     if 200 <= status < 300:

@@ -3,6 +3,19 @@
 ## Unreleased
 
 ### Durability
+- **Oversized parked batches are split on replay** (`F-WD-014`). The live flush
+  path already slices to the per-batch caps (F-WD-012), but a body parked
+  *before* that fix — or any single oversized batch — would 413 on every replay
+  forever (the May 9/19 doom loop). Replay now explodes any over-cap dead-letter
+  body into ≤5 MB sub-batches with fresh deterministic batch_ids (safe: a 413'd
+  body never ingested, so there's no dedup state to preserve) and archives the
+  original to `replayed/` (never deleted, Blackbeard). This lets a stuck queue
+  actually drain.
+- **Optional gzip request compression** (`F-WD-015`, `[api] compress_uploads`,
+  **default false**). When enabled, batches ship with `Content-Encoding: gzip`.
+  Leave it OFF until the ingest server is deployed with gzip-request support —
+  a gzipped POST to a server without it 422s every batch. Flip to true only
+  after that deploy lands.
 - **Dead-letter files are now gzipped at rest** (`.json.gz`). JSON batch bodies
   compress heavily, which matters when the queue backs up into the tens of
   thousands (see the 2026-05-19 backlog). Replay detects gzip by magic bytes,

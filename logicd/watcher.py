@@ -24,7 +24,7 @@ from fnmatch import fnmatch
 from .adapters import ADAPTERS, Adapter
 from .adapters.base import HOSTNAME
 from .audit import AuditLog
-from .batch import BatchQueue, next_flush_delay, slice_events
+from .batch import BatchQueue, batch_id, next_flush_delay, slice_events
 from .client import IngestClient, KeyRevokedOrUnauthorized
 from .config import Config, WatchEntry
 from .redact import Redactor
@@ -142,6 +142,7 @@ class Forwarder:
                 dead_letter_dir=dead_letter,
                 max_concurrent=self.cfg.max_concurrent_posts,
                 endpoint_id=self.cfg.endpoint_id,
+                compress=self.cfg.compress_uploads,
             ) as client:
                 self._replay_dead_letter(dead_letter)
                 # Prime: pick up anything already on disk past the saved offset
@@ -447,6 +448,55 @@ class Forwarder:
         for path, (be, ln, sha) in per_file.items():
             self.state.set_offset(path, be, ln, sha, now)
 
+    def _explode_oversized_dead_letters(self, dead_letter_dir: Path) -> None:
+        """Split any parked dead-letter body that exceeds the per-batch caps
+        into several smaller dead-letter files, so replay can actually drain it.
+
+        A body larger than the server's request limit 413s on every replay
+        forever — the May 9/19 doom loop. The live path already slices via
+        slice_events (F-WD-012), but bodies parked *before* that fix, or any
+        single oversized batch, still need splitting here on the replay path.
+
+        Each sub-batch gets a fresh deterministic batch_id (sha256 of its own
+        event_ids). Safe precisely because an oversized body never ingested
+        server-side (it only ever 413'd), so there is no partial dedup state to
+        preserve. The original file is archived to replayed/, never deleted
+        (Blackbeard). Audit ref: F-WD-014."""
+        files = sorted(
+            [*dead_letter_dir.glob("*.json"), *dead_letter_dir.glob("*.json.gz")],
+            key=lambda p: p.name,
+        )
+        for f in files:
+            if f.parent.name == "replayed":
+                continue
+            try:
+                data = json.loads(_read_dead_letter(f))
+            except Exception:
+                continue  # malformed; the main load loop logs it
+            body = data.get("body", {})
+            events = body.get("events")
+            if not isinstance(events, list) or len(events) <= 1:
+                continue
+            sub_batches = slice_events(events)
+            if len(sub_batches) <= 1:
+                continue  # already within caps
+            reason = f"{data.get('reason', 'retries_exhausted')}+resplit"
+            for sb in sub_batches:
+                sub_body = dict(body)
+                sub_body["events"] = sb
+                sub_body["batch_id"] = batch_id(sb)
+                dest = dead_letter_dir / f"{int(time.time_ns())}_{sub_body['batch_id'][:12]}.json.gz"
+                raw = json.dumps({"reason": reason, "body": sub_body}).encode()
+                with gzip.open(dest, "wb") as fh:
+                    fh.write(raw)
+            self._archive_replayed(f, body.get("batch_id", ""))
+            self.audit.emit("dead_letter_resplit", {
+                "source_file": str(f),
+                "original_batch_id": body.get("batch_id", ""),
+                "sub_batch_count": len(sub_batches),
+                "event_count": len(events),
+            })
+
     def _replay_dead_letter(self, dead_letter_dir: Path) -> None:
         """On startup, load dead-lettered batches as pre-sealed bodies.
 
@@ -460,6 +510,9 @@ class Forwarder:
         this glob doesn't touch)."""
         if not dead_letter_dir.exists():
             return
+        # Pre-pass: split any oversized parked body so it can actually drain
+        # (F-WD-014). Must run before the load loop below.
+        self._explode_oversized_dead_letters(dead_letter_dir)
         loaded = 0
         # Match both legacy raw `.json` and gzipped `.json.gz` files. The two
         # globs don't overlap (`*.json` won't match a `.json.gz` name); sorting
