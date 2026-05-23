@@ -54,7 +54,7 @@ async def test_auth_fatal_status_raises_key_revoked(tmp_path: Path, status: int)
 
     # And: nothing was dead-lettered (this was the bug — the queue would
     # silently fill with 401s instead of pausing).
-    dl_files = list((tmp_path / "dl").glob("*.json"))
+    dl_files = list((tmp_path / "dl").glob("*.json*"))
     assert dl_files == []
 
 
@@ -93,5 +93,6 @@ async def test_other_4xx_still_dead_letters(tmp_path: Path):
 
     # 422 should NOT raise KeyRevokedOrUnauthorized — it dead-letters.
     await client.ship([_event()], hostname="testhost")
-    dl_files = list(dead_letter.glob("*.json"))
+    dl_files = list(dead_letter.glob("*.json.gz"))
     assert len(dl_files) == 1
+    assert dl_files[0].read_bytes()[:2] == b"\x1f\x8b"  # gzipped at rest

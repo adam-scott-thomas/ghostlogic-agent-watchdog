@@ -12,6 +12,7 @@ is ever dropped silently. Operator can replay later."""
 
 from __future__ import annotations
 import asyncio
+import gzip
 import json
 import random
 import time
@@ -158,9 +159,14 @@ class IngestClient:
             raise ShipRetriesExhausted(bid)
 
     def _park_dead_letter(self, body: dict, bid: str, *, reason: str) -> None:
-        dest = self.dead_letter_dir / f"{int(time.time_ns())}_{bid[:12]}.json"
-        with dest.open("wb") as f:
-            f.write(json.dumps({"reason": reason, "body": body}).encode())
+        # Gzipped at rest. Dead-letter bodies are JSON that compresses heavily,
+        # which matters when the queue backs up into the tens of thousands.
+        # Replay (watcher._replay_dead_letter) detects gzip by magic bytes, so
+        # pre-existing raw .json files stay replayable. Audit ref: F-WD-013.
+        dest = self.dead_letter_dir / f"{int(time.time_ns())}_{bid[:12]}.json.gz"
+        raw = json.dumps({"reason": reason, "body": body}).encode()
+        with gzip.open(dest, "wb") as f:
+            f.write(raw)
         self.audit.emit("batch_dead_lettered", {"batch_id": bid, "reason": reason, "path": str(dest)})
 
 

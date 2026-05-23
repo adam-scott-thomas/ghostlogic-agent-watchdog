@@ -142,6 +142,46 @@ async def test_dead_letter_replay_preserves_batch_id(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_dead_letter_parked_gzipped_and_legacy_replays(tmp_path: Path):
+    """F-WD-013: newly parked dead-letter files are gzipped at rest (`.json.gz`,
+    gzip magic bytes), AND replay alongside legacy raw `.json` files parked
+    before the fix. Backward compatibility for the existing queue is the point."""
+    from logicd.audit import AuditLog
+    from logicd.client import IngestClient
+
+    cfg = _cfg(tmp_path, watches=())
+    dl_dir = cfg.state_dir / "dead_letter"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+
+    audit = AuditLog(tmp_path / "audit.log")
+    client = IngestClient(api_url="https://x.invalid", api_key="gl_agent_test",
+                          audit=audit, dead_letter_dir=dl_dir)
+    GZ_BID = "g" * 64
+    body = {"batch_id": GZ_BID, "source_id": "h", "agent_id": "logicd",
+            "endpoint_name": "h/logicd", "timestamp": "2026-05-23T00:00:00Z",
+            "events": [{"event_id": "e-1", "payload": {}}]}
+    client._park_dead_letter(body, GZ_BID, reason="retries_exhausted")
+
+    gz_files = list(dl_dir.glob("*.json.gz"))
+    assert len(gz_files) == 1, "parked file should be gzipped"
+    assert gz_files[0].read_bytes()[:2] == b"\x1f\x8b", "gzip magic bytes"
+
+    # Legacy raw .json file parked by a pre-fix daemon.
+    LEGACY_BID = "L" * 64
+    legacy = {"reason": "retries_exhausted", "body": {
+        "batch_id": LEGACY_BID, "source_id": "h", "agent_id": "logicd",
+        "endpoint_name": "h/logicd", "timestamp": "2026-05-23T00:00:00Z",
+        "events": [{"event_id": "e-2", "payload": {}}]}}
+    (dl_dir / "1_legacy.json").write_text(json.dumps(legacy))
+
+    fwd = Forwarder(cfg)
+    fwd._replay_dead_letter(dl_dir)
+
+    bids = {b["batch_id"] for b, _ in fwd._presealed}
+    assert bids == {GZ_BID, LEGACY_BID}, "both gzip and legacy files must replay"
+
+
+@pytest.mark.asyncio
 async def test_dead_letter_reship_failure_keeps_file(tmp_path: Path):
     """If re-ship fails, the DL file stays in place and gets retried next flush."""
     cfg = _cfg(tmp_path, watches=())

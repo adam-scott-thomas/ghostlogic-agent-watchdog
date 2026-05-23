@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Durability
+- **Dead-letter files are now gzipped at rest** (`.json.gz`). JSON batch bodies
+  compress heavily, which matters when the queue backs up into the tens of
+  thousands (see the 2026-05-19 backlog). Replay detects gzip by magic bytes,
+  not extension, so **pre-existing raw `.json` files parked by older daemons
+  still replay** — no migration needed and nothing in the existing queue is
+  stranded. Audit ref: **F-WD-013**. NOTE: this is at-rest only; on-the-wire
+  `Content-Encoding: gzip` is intentionally NOT enabled (the ingest server does
+  not yet decode gzipped request bodies — that is the actual fix for the 413s
+  and is tracked separately).
+
 ### Installer (productized)
 - **Canonical scheduled task is now `\logicd`, run as the enrolling user** (logon
   trigger). One name, ever — never `\GitWitness`, `\logicd-watchdog`, or

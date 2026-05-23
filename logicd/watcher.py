@@ -9,6 +9,7 @@ batch_id) but never loses data."""
 from __future__ import annotations
 import asyncio
 import glob
+import gzip
 import json
 import time
 from datetime import datetime, timezone
@@ -34,6 +35,16 @@ def pause_file_path(state_dir: Path) -> Path:
     """Location of the auth-fatal pause sentinel (F-WD-010). Single source
     of truth so `logicd run`, `logicd status`, and `logicd enroll` agree."""
     return Path(state_dir) / "paused.json"
+
+
+def _read_dead_letter(path: Path) -> bytes:
+    """Read a dead-letter file, transparently decompressing gzip. Detection is
+    by magic bytes (0x1f 0x8b), not extension, so both legacy raw `.json` and
+    new `.json.gz` files replay correctly even if a name is misleading."""
+    raw = path.read_bytes()
+    if raw[:2] == b"\x1f\x8b":
+        return gzip.decompress(raw)
+    return raw
 
 
 class _FileEventHandler(FileSystemEventHandler):
@@ -450,11 +461,18 @@ class Forwarder:
         if not dead_letter_dir.exists():
             return
         loaded = 0
-        for f in sorted(dead_letter_dir.glob("*.json")):
+        # Match both legacy raw `.json` and gzipped `.json.gz` files. The two
+        # globs don't overlap (`*.json` won't match a `.json.gz` name); sorting
+        # by name preserves the `{ns}_` chronological ordering across both.
+        files = sorted(
+            [*dead_letter_dir.glob("*.json"), *dead_letter_dir.glob("*.json.gz")],
+            key=lambda p: p.name,
+        )
+        for f in files:
             if f.parent.name == "replayed":
                 continue  # defensive; glob above shouldn't hit it
             try:
-                data = json.loads(f.read_bytes())
+                data = json.loads(_read_dead_letter(f))
                 body = data.get("body", {})
                 if not isinstance(body.get("events"), list) or not body.get("batch_id"):
                     self.audit.emit("dead_letter_replay_error", {
