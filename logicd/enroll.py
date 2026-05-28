@@ -44,7 +44,7 @@ def _http_post(url: str, body: dict, *, timeout: float = 30.0) -> tuple[int, dic
     req = urllib.request.Request(
         url, data=data, method="POST",
         headers={"Content-Type": "application/json", "Accept": "application/json",
-                 "User-Agent": "logicd-enroll/0.3.5"},
+                 "User-Agent": "logicd-enroll/0.4.0"},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

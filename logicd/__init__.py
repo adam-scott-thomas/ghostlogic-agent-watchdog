@@ -7,7 +7,7 @@
 #   pip install ghostseal      # audit receipt sealing
 #   pip install ghostrouter    # LLM router with fallback
 
-__version__ = "0.3.5"
+__version__ = "0.4.0"
 CAPTURE_VERSION = __version__
 CAPTURED_BY = "logicd"
 # 1.1 (P2a, 2026-05-20): added top-level tool_name; subtype now carries the

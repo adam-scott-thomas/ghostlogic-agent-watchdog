@@ -1,12 +1,19 @@
 """Batching + flushing. Tick-boundary-triggered OR size/count-triggered.
 
 A batch ships all events accumulated in a tick window as one POST. The batch_id
-is sha256 of sorted event_ids so retries are idempotent server-side."""
+is `ghostseal.compute_batch_id(event_ids)` so retries are idempotent server-side
+and the digest matches Blackbox V3 verification byte-equally (spec §3.3, §8.3).
+
+BREAKING in 0.4.0: the old in-tree implementation appended `\\n` after every id
+(N newlines for N ids). Spec §3.3 uses `"\\n".join(...)` (N-1 separators). The
+new derivation produces a DIFFERENT digest for the same input set. Server-side
+dedup will see a one-time discontinuity at the 0.3 → 0.4 cutover."""
 from __future__ import annotations
-import hashlib
 import json
 import random
 from dataclasses import dataclass, field
+
+from ghostseal import compute_batch_id
 
 MAX_EVENTS_PER_BATCH = 1000   # well under server's 10k limit
 MAX_BYTES_PER_BATCH = 5 * 1024 * 1024
@@ -18,12 +25,14 @@ LOADED_THRESHOLD_BYTES = 1 * 1024 * 1024
 
 
 def batch_id(events: list[dict]) -> str:
-    ids = sorted(e["event_id"] for e in events)
-    h = hashlib.sha256()
-    for eid in ids:
-        h.update(eid.encode("ascii"))
-        h.update(b"\n")
-    return h.hexdigest()
+    """Derive the deterministic batch_id for a list of events.
+
+    Thin wrapper over `ghostseal.compute_batch_id` that extracts the
+    `event_id` field per event and delegates. ghostseal validates each id
+    (non-empty string, no control chars in U+0000-U+001F) and computes
+    sha256_hex of the sorted ids joined by `\\n`.
+    """
+    return compute_batch_id(e["event_id"] for e in events)
 
 
 def _event_bytes(event: dict) -> int:

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0 — 2026-05-28
+
+### ⚠ BREAKING: batch_id format changes (server-side dedup discontinuity)
+
+- **`logicd/batch.py` now derives `batch_id` via `ghostseal.compute_batch_id`**
+  (spec §3.3, §8.3). The previous in-tree implementation appended `\n` after
+  every id (N newlines for N ids); the spec form is `"\n".join(...)` with
+  N-1 separators. **The same input set produces a different digest in
+  0.3.x vs 0.4.0** — pin test: `sha256("a\nb\n") != sha256("a\nb")`.
+- **Operational impact:** for a brief window during the 0.3 → 0.4 cutover,
+  any in-flight retry that was queued by a 0.3 agent and replays under a
+  0.4 agent will be treated as a *new* batch by the server. Dedup state
+  from before the cutover does not carry over. New batches minted on
+  0.4 dedup correctly going forward. Plan the cutover during a quiet
+  window or accept a one-time burst of "duplicate" deliveries.
+- **Wire format unchanged.** The 23-field event + envelope, headers, and
+  endpoint contract are identical to 0.3.x. The only delta is the
+  derived `batch_id` and the corresponding `Idempotency-Key`.
+- Bumps dependency: `ghostseal>=1.0,<2.0`. logicd no longer re-derives
+  canonical hashing in-tree.
+
+### Input validation (inherited from ghostseal 1.0.0a1)
+
+`compute_batch_id` now rejects empty-string event ids and event ids
+containing any control character in U+0000-U+001F. Every shipping caller
+uses UUIDs, so this is a strict no-op in practice — but the validation
+closes a silent-corruption hole where a malformed id could collapse or
+break the join boundary and let two distinct batches collide.
+
 ## Unreleased
 
 ### Durability

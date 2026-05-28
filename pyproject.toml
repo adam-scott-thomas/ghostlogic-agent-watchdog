@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghostlogic-agent-watchdog"
-version = "0.3.5"
+version = "0.4.0"
 description = "Forensic forwarder for AI-agent coding sessions (Claude Code, Codex CLI). Tick-batches transcripts and ships tamper-evident receipts to GhostLogic Blackbox."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -51,6 +51,10 @@ dependencies = [
     "aiohttp>=3.9",
     "watchdog>=4.0",
     "ghostspine>=0.3.0",
+    # Canonical serialization + batch_id derivation. logicd no longer
+    # re-derives the hash in-tree; spec §3.3 + §8.3 mandate this for
+    # byte-equal Blackbox V3 verification.
+    "ghostseal>=1.0,<2.0",
     # OS keyring (Windows Credential Manager / macOS Keychain / Linux
     # Secret Service). Used to store the API key out of plaintext TOML.
     # Audit ref: F-WD-003 (2026-05-01).
