@@ -24,6 +24,7 @@ import aiohttp
 from . import CAPTURED_BY, __version__
 from .audit import AuditLog
 from .batch import batch_id
+from .tally import EventTally, tap_batch
 
 
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=30.0, connect=10.0)
@@ -40,10 +41,12 @@ class IngestClient:
         max_concurrent: int = 3,
         endpoint_id: str = "",
         compress: bool = False,
+        tally: EventTally | None = None,
     ):
         self.api_url = api_url
         self.endpoint_id = endpoint_id  # F-WD-002: surface endpoint_id on the wire
         self._compress = compress  # F-WD-015: gzip request body on the wire
+        self._tally = tally  # optional Transparency-HUD body tap (records on delivery)
         self._headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -128,6 +131,7 @@ class IngestClient:
                             "batch_id": bid, "event_count": len(events),
                             "status": status, "attempt": attempt,
                         })
+                        self._record_delivery(body)
                         return
                     if status in (429,) or 500 <= status < 600:
                         self.audit.emit("batch_retry", {
@@ -169,6 +173,15 @@ class IngestClient:
             self._park_dead_letter(body, bid, reason="retries_exhausted")
         else:
             raise ShipRetriesExhausted(bid)
+
+    def _record_delivery(self, body: dict) -> None:
+        """Body tap: feed a successfully-delivered batch into the Transparency
+        HUD tally. No-op when no tally is wired. Fires on every 2xx — including
+        dead-letter replays, where re-sent event_ids surface as client_dupes
+        (transport-level duplication, distinct from the server's canonical
+        event_id UNIQUE)."""
+        if self._tally is not None:
+            tap_batch(self._tally, body)
 
     def _park_dead_letter(self, body: dict, bid: str, *, reason: str) -> None:
         # Gzipped at rest. Dead-letter bodies are JSON that compresses heavily,
