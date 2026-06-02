@@ -29,6 +29,7 @@ from .client import IngestClient, KeyRevokedOrUnauthorized
 from .config import Config, WatchEntry
 from .redact import Redactor
 from .state import StateDB
+from .tally import load_tally, persist_tally
 
 
 def pause_file_path(state_dir: Path) -> Path:
@@ -84,6 +85,12 @@ class Forwarder:
         # restarts; only re-enrollment clears it.
         self._paused = False
         self._pause_file = pause_file_path(cfg.state_dir)
+        # Transparency HUD event tally. Restored across restarts from the state
+        # file; the rendered snapshot file is what the HUD reads. Fed by the
+        # body tap in IngestClient on every delivered batch (this agent = pip).
+        self.hud_state_path = cfg.state_dir / "hud_tally_state.json"
+        self.hud_snapshot_path = cfg.state_dir / "hud_tally.json"
+        self.tally = load_tally(self.hud_state_path, labels={"logicd": "pip"})
 
     def _adapter_for(self, watch: WatchEntry) -> Adapter:
         a = self._adapters.get(watch.adapter)
@@ -143,6 +150,7 @@ class Forwarder:
                 max_concurrent=self.cfg.max_concurrent_posts,
                 endpoint_id=self.cfg.endpoint_id,
                 compress=self.cfg.compress_uploads,
+                tally=self.tally,
             ) as client:
                 self._replay_dead_letter(dead_letter)
                 # Prime: pick up anything already on disk past the saved offset
@@ -164,6 +172,7 @@ class Forwarder:
             observer.stop()
             observer.join(timeout=5.0)
             self.state.close()
+            self._persist_tally()
             self.audit.emit("shutdown", {})
 
     def _on_file_event(self, path: str) -> None:
@@ -195,6 +204,19 @@ class Forwarder:
             # this is cheap. Gating on self.queue.count would strand presealed
             # dead-letter bodies indefinitely when no fresh events are arriving.
             await self._flush(client)
+            self._persist_tally()
+
+    def _persist_tally(self) -> None:
+        """Write the HUD tally state + rendered snapshot each tick. Best-effort:
+        a counter must never take down ingestion, so failures are audited, not
+        raised."""
+        try:
+            persist_tally(self.tally, self.hud_state_path,
+                          self.hud_snapshot_path, time.time_ns())
+        except Exception as e:
+            self.audit.emit("hud_tally_persist_failed", {
+                "error": f"{type(e).__name__}: {e}",
+            })
 
     def _enqueue_heartbeat(self, kind: str) -> None:
         """Synthesize a `heartbeat` event so the dashboard sees liveness even
