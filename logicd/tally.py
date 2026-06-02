@@ -14,14 +14,22 @@ Counting rules (per spec):
 - The total counts ALL events, duplicates included. Duplicates are ALSO
   surfaced separately so they are visible, not hidden.
 
-IMPORTANT — duplicate semantics. The duplicates counted here are TRANSPORT-level:
-events this agent re-shipped (HTTP retries, dead-letter replays). They are named
-`client_dupes_*` deliberately. The canonical truth source for duplication is the
-server's `event_id UNIQUE` constraint (wire contract R4); a future
-`server_dupes_*` lane will carry that, and the two are reconciled — never
-conflated. Client dupe detection is window-bounded (a repeat of an event_id last
-seen inside the retained window). Real replays recur within minutes, well inside
-72h.
+IMPORTANT — which dedupe layer this is. GhostLogic has THREE distinct layers
+(GhostLogic Dedupe design spec, §2) that must never be conflated:
+  - INGEST IDEMPOTENCY layer  (wire R4/R7): don't persist the same wire event
+    twice. event_id is the dedup_key (UNIQUE); batch replay short-circuits.
+  - IDENTITY PRIMITIVE layer   (ghostseal): content/byte identity of a sealed
+    object — pure, deterministic, cross-language.
+  - SEMANTIC EQUIVALENCE layer (ghostresolve): whether two *different* objects
+    are the *same thing*. Paid, probabilistic, offline. NOT this file.
+
+What this counter measures lives in the INGEST IDEMPOTENCY layer, observed from
+the client: the same event_id this agent re-shipped (HTTP retries, dead-letter
+replays). It is named `client_dupes_*` because it is the client's view; the
+server's `event_id UNIQUE` (R4) is the authoritative idempotency enforcement,
+and a future `server_dupes_*` lane reconciles the two — never conflates them.
+Detection is window-bounded (a repeat of an event_id last seen inside the
+retained window); real replays recur within minutes, well inside 72h.
 """
 from __future__ import annotations
 

@@ -177,9 +177,10 @@ class IngestClient:
     def _record_delivery(self, body: dict) -> None:
         """Body tap: feed a successfully-delivered batch into the Transparency
         HUD tally. No-op when no tally is wired. Fires on every 2xx — including
-        dead-letter replays, where re-sent event_ids surface as client_dupes
-        (transport-level duplication, distinct from the server's canonical
-        event_id UNIQUE)."""
+        dead-letter replays, where re-sent event_ids surface as client_dupes:
+        the client's view of the INGEST IDEMPOTENCY layer (R4/R7), distinct from
+        the IDENTITY PRIMITIVE layer (ghostseal) and the SEMANTIC EQUIVALENCE
+        layer (ghostresolve)."""
         if self._tally is not None:
             tap_batch(self._tally, body)
 
