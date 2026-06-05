@@ -74,6 +74,11 @@ class Forwarder:
         self._stop = asyncio.Event()
         self._adapters: dict[str, Adapter] = {}
         self._redactor = Redactor(cfg.privacy.effective_redact_patterns)
+        # hook_spool durability: event_id -> source spool file. For the
+        # one-event-per-file hook spool the file's presence (not a byte offset)
+        # is the not-yet-shipped token, so _commit_offsets consumes the file by
+        # this map after a durable ship instead of advancing an offset.
+        self._spool_paths: dict[str, Path] = {}
         # Pre-sealed dead-letter bodies awaiting re-ship. Each entry is
         # (body_dict, source_dl_file). Original batch_id is preserved so
         # server-side dedup works on replay.
@@ -251,6 +256,18 @@ class Forwarder:
             if self._is_excluded(str(p)):
                 continue
             adapter = self._adapter_for(watch)
+            if watch.adapter == "hook_spool":
+                # One-event-per-file spool. Skip already-archived files so a
+                # moved-to-shipped/ entry never re-ingests. No byte-offset
+                # tailing: load the finished event and record its source file
+                # so _commit_offsets can consume it after a durable ship.
+                if p.parent.name == "shipped":
+                    continue
+                for evt in adapter.tail_file(p, 0, 0, self.cfg.tick_seconds):
+                    self._spool_paths[evt["event_id"]] = p
+                    self._apply_privacy(evt)
+                    self.queue.push(evt)
+                continue
             byte_offset, line_number = self.state.get_offset(str(p))
             for evt in adapter.tail_file(p, byte_offset, line_number, self.cfg.tick_seconds):
                 self._apply_privacy(evt)

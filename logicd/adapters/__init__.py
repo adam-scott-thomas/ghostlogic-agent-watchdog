@@ -10,10 +10,12 @@
 from .base import Adapter, make_event
 from .claude_code import ClaudeCodeAdapter
 from .codex import CodexAdapter
+from .hook_spool import HookSpoolAdapter
 
-__all__ = ["Adapter", "make_event", "ClaudeCodeAdapter", "CodexAdapter"]
+__all__ = ["Adapter", "make_event", "ClaudeCodeAdapter", "CodexAdapter", "HookSpoolAdapter"]
 
 ADAPTERS: dict[str, type[Adapter]] = {
     "claude_code": ClaudeCodeAdapter,
     "codex": CodexAdapter,
+    "hook_spool": HookSpoolAdapter,
 }
