@@ -451,9 +451,19 @@ class Forwarder:
                 self.queue.bytes_accumulated += len(json.dumps(ev, separators=(",", ":")))
 
     def _commit_offsets(self, events: list[dict]) -> None:
-        """Advance per-file offset + line_number to the highest durable event."""
+        """Advance per-file offset + line_number to the highest durable event.
+
+        hook_spool events have no byte offset to advance: the spool file's
+        presence is the not-yet-shipped token (F-WD durability), so a hook event
+        is consumed by archiving its source file to hook-spool/shipped/ after the
+        batch durably ships. Everything else (file-tailer events, heartbeats)
+        advances a StateDB offset as before."""
         per_file: dict[str, tuple[int, int, str]] = {}
         for ev in events:
+            eid = ev.get("event_id")
+            if eid in self._spool_paths:
+                self._consume_spool_file(eid)
+                continue
             path = ev["file_path"]
             be = ev["byte_end"]
             ln = ev["line_number"]
@@ -464,6 +474,32 @@ class Forwarder:
         now = time.time_ns()
         for path, (be, ln, sha) in per_file.items():
             self.state.set_offset(path, be, ln, sha, now)
+
+    def _consume_spool_file(self, event_id: str) -> None:
+        """Archive a durably-shipped hook spool file to hook-spool/shipped/.
+
+        Blackbeard: archive, never delete (mirrors _archive_replayed). Removal
+        happens only here, after the batch shipped, so a crash before this point
+        leaves the file in place to be re-read and re-shipped on restart (the same
+        event_id yields the same batch_id, which the server dedups). An archive
+        failure is non-fatal: the file stays in the spool and re-ships next run."""
+        p = self._spool_paths.pop(event_id, None)
+        if p is None:
+            return
+        try:
+            if not p.exists():
+                return
+            shipped = p.parent / "shipped"
+            shipped.mkdir(exist_ok=True)
+            p.replace(shipped / p.name)
+            self.audit.emit("hook_spool_shipped", {
+                "event_id": event_id, "archived_to": str(shipped / p.name),
+            })
+        except OSError as e:
+            self.audit.emit("hook_spool_archive_failed", {
+                "event_id": event_id, "source_file": str(p),
+                "error": f"{type(e).__name__}: {e}",
+            })
 
     def _explode_oversized_dead_letters(self, dead_letter_dir: Path) -> None:
         """Split any parked dead-letter body that exceeds the per-batch caps

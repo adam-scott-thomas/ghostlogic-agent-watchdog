@@ -149,3 +149,40 @@ def test_drain_skips_shipped_subdir(tmp_path: Path):
     fwd._pending_files.add(str(f))
     fwd._drain_pending_files()
     assert fwd.queue.count == 0  # archived files are not re-ingested
+
+
+# ---- M4 durability ----
+
+def test_commit_archives_spool_file_after_ship(tmp_path: Path):
+    spool = tmp_path / "state" / "logicd" / "hook-spool"
+    watches = (WatchEntry(name="h", adapter="hook_spool", paths=(str(spool / "*.json"),)),)
+    fwd = Forwarder(_cfg(tmp_path, watches))
+
+    evt = _make_spool_event()
+    f = _write_spool(spool, evt)
+    fwd._pending_files.add(str(f))
+    fwd._drain_pending_files()
+    queued = fwd.queue.drain()
+
+    # Simulate a durable ship: _commit_offsets runs after client.ship succeeds.
+    fwd._commit_offsets(queued)
+
+    assert not f.exists()  # original consumed
+    assert (spool / "shipped" / f.name).exists()  # archived, not deleted (Blackbeard)
+    assert evt["event_id"] not in fwd._spool_paths  # map cleared
+
+
+def test_crash_before_commit_leaves_spool_file(tmp_path: Path):
+    """Durability: a file is consumed ONLY by _commit_offsets. If the ship
+    raises before commit, the file stays in the spool and re-ships on restart."""
+    spool = tmp_path / "state" / "logicd" / "hook-spool"
+    watches = (WatchEntry(name="h", adapter="hook_spool", paths=(str(spool / "*.json"),)),)
+    fwd = Forwarder(_cfg(tmp_path, watches))
+
+    evt = _make_spool_event()
+    f = _write_spool(spool, evt)
+    fwd._pending_files.add(str(f))
+    fwd._drain_pending_files()
+    # No _commit_offsets call (crash before durable ship).
+    assert f.exists()  # still on disk
+    assert fwd._spool_paths[evt["event_id"]] == f  # still tracked for retry
