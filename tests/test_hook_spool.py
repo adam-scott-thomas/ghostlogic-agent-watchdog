@@ -15,10 +15,14 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
 
 from logicd.adapters import ADAPTERS
 from logicd.adapters.base import make_event
 from logicd.adapters.hook_spool import HookSpoolAdapter
+from logicd.client import KeyRevokedOrUnauthorized
 from logicd.config import Config, WatchEntry
 from logicd.watcher import Forwarder
 
@@ -186,3 +190,56 @@ def test_crash_before_commit_leaves_spool_file(tmp_path: Path):
     # No _commit_offsets call (crash before durable ship).
     assert f.exists()  # still on disk
     assert fwd._spool_paths[evt["event_id"]] == f  # still tracked for retry
+
+
+# ---- M5: dead-letter / backpressure / 401-403 pause don't regress on spool ----
+
+@pytest.mark.asyncio
+async def test_auth_fatal_leaves_spool_file_and_pauses(tmp_path: Path):
+    """F-WD-010 on the hook path: a 401/403 during ship must NOT consume the
+    spool file (it ships next run) and must enter the paused state."""
+    spool = tmp_path / "state" / "logicd" / "hook-spool"
+    watches = (WatchEntry(name="h", adapter="hook_spool", paths=(str(spool / "*.json"),)),)
+    fwd = Forwarder(_cfg(tmp_path, watches))
+
+    evt = _make_spool_event()
+    f = _write_spool(spool, evt)
+    fwd._pending_files.add(str(f))
+    fwd._drain_pending_files()
+
+    client = AsyncMock()
+    client.ship = AsyncMock(side_effect=KeyRevokedOrUnauthorized(403, "revoked"))
+
+    with pytest.raises(KeyRevokedOrUnauthorized):
+        await fwd._flush_live(client)
+
+    assert f.exists()                       # spool file NOT consumed
+    assert fwd._spool_paths[evt["event_id"]] == f
+    assert fwd._paused is True              # F-WD-010 pause entered
+    assert fwd._pause_file.exists()         # sentinel written; next run refuses to start
+
+
+@pytest.mark.asyncio
+async def test_batch_archives_all_hook_files_after_ship(tmp_path: Path):
+    """A burst of hook events ships and every source spool file is archived."""
+    spool = tmp_path / "state" / "logicd" / "hook-spool"
+    watches = (WatchEntry(name="h", adapter="hook_spool", paths=(str(spool / "*.json"),)),)
+    fwd = Forwarder(_cfg(tmp_path, watches))
+
+    files = []
+    for i in range(5):
+        e = _make_spool_event(session_id=f"s{i}")
+        files.append(_write_spool(spool, e, ns=1_700_000_000_000_000_000 + i))
+    for p in files:
+        fwd._pending_files.add(str(p))
+    fwd._drain_pending_files()
+    assert fwd.queue.count == 5
+
+    client = AsyncMock()
+    client.ship = AsyncMock(return_value=None)
+    await fwd._flush_live(client)
+
+    assert client.ship.await_count >= 1            # shipped (one batch under caps)
+    assert not list(spool.glob("*.json"))          # all consumed
+    assert len(list((spool / "shipped").glob("*.json"))) == 5  # all archived
+    assert fwd._spool_paths == {}                  # map fully cleared
