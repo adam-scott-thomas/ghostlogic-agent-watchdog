@@ -25,8 +25,15 @@ def test_write_enrolled_config_creates_v1_layout(tmp_path: Path):
     assert raw["api"]["key"] == "gl_agent_pretend_test_key"
     assert raw["api"]["endpoint_id"] == "ep-123"
     assert raw["privacy"]["include_payload"] is False
-    assert "claude-code" in [w["name"] for w in raw["watch"]]
-    assert "codex-cli" in [w["name"] for w in raw["watch"]]
+    names = [w["name"] for w in raw["watch"]]
+    # Hook-primary for Claude: the hook_spool watch ships plugin-captured events;
+    # the claude_code file-tailer is commented out by default to avoid double-capture.
+    assert "claude-code-hook" in names
+    hook_watch = next(w for w in raw["watch"] if w["name"] == "claude-code-hook")
+    assert hook_watch["adapter"] == "hook_spool"
+    assert hook_watch["paths"][0].endswith("/hook-spool/*.json")  # F-WD-011 glob
+    assert "codex-cli" in names
+    assert "claude-code" not in names  # active file-tailer disabled by default
     assert raw["heartbeat_seconds"] == 60
 
 

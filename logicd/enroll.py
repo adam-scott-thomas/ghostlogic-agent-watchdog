@@ -93,10 +93,23 @@ def _write_enrolled_config(*, data_dir: Path, agent_name: str, api_url: str,
         include_default_redactions = true
         # exclude_paths = ["**/secret-project/**"]
 
+        # Claude Code capture is HOOK-PRIMARY: the claude-agent-watchdog plugin's
+        # gl-capture hook writes canonical events to the hook-spool, and this
+        # hook_spool watch ships them. The glob MUST end in *.json (F-WD-011) or
+        # every event is silently dropped.
         [[watch]]
-        name = "claude-code"
-        adapter = "claude_code"
-        paths = ["~/.claude/projects/*/*.jsonl"]
+        name = "claude-code-hook"
+        adapter = "hook_spool"
+        paths = ["{str(state_dir).replace(chr(92), '/')}/hook-spool/*.json"]
+
+        # Claude file-tailer is DISABLED by default to avoid double-capture: the
+        # server cannot dedup the hook and file-tailer paths (each mints random
+        # event_ids -> different batch_ids -> both copies land). Re-enable ONLY if
+        # you run Claude Code WITHOUT the plugin and accept that tradeoff.
+        # [[watch]]
+        # name = "claude-code"
+        # adapter = "claude_code"
+        # paths = ["~/.claude/projects/*/*.jsonl"]
 
         [[watch]]
         name = "codex-cli"
